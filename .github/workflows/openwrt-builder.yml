@@ -98,6 +98,10 @@ jobs:
           exit 1
         fi
         echo "✅ 7 个家庭场景插件已全部选中"
+        echo "==== BBR 拥塞控制检查 ===="
+        grep -q '^CONFIG_PACKAGE_kmod-tcp-bbr=y' .config \
+          || { echo "::error::BBR 模块 kmod-tcp-bbr 未被选中，请检查 .config"; exit 1; }
+        echo "✅ BBR 已选中（kmod-tcp-bbr），安装后自动写 /etc/sysctl.d/12-tcp-bbr.conf 并默认启用"
         echo "版本号：$(grep '^CONFIG_VERSION_NUMBER' .config || true)"
         echo "IPv6 组件 odhcp6c：$(grep -c '^CONFIG_PACKAGE_odhcp6c=y' .config || true)"
     - name: Download package
