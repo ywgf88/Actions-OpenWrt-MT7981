@@ -4,7 +4,7 @@
 
 **CMCC RAX3000M**、**Qihoo 360T7** 与 **Cetron CT3003**
 
-固件源码为 OpenWrt 官方仓库，分支 **v25.12.6**；预置 PassWall2 与 Vantage 主题，IPv4 单栈。
+固件源码为 OpenWrt 官方仓库，分支 **v25.12.6**；预置 PassWall2 与 Vantage 主题，IPv4 单栈，默认启用 **BBR** 拥塞控制。
 
 ---
 
@@ -61,6 +61,13 @@
 
 以上插件连同各自的中文语言包一并编入镜像。若嫌固件变大，把 `.config` 里对应 `CONFIG_PACKAGE_*` 行删掉或改成 `is not set` 即可。
 
+**网络加速**
+
+- `kmod-tcp-bbr` —— **BBR 拥塞控制**（内核模块，无 LuCI 图形界面）。模块安装时自动写入 `/etc/sysctl.d/12-tcp-bbr.conf`（`net.ipv4.tcp_congestion_control=bbr`），开机即默认启用。
+  - 与 SQM（cake）互补：SQM 管下行排队与缓冲膨胀，BBR 管 TCP 发送速率探测，两者不冲突（本仓库基于官方 OpenWrt，无 HNAT 硬件卸载，不存在"SQM 与硬件卸载二选一"的问题）。
+  - 对 PassWall2 代理链路（常伴随高延迟与丢包）收益较明显。
+  - 验证：刷机后执行 `sysctl net.ipv4.tcp_congestion_control`，返回 `bbr` 即生效。
+
 **未包含（为控制体积刻意裁掉）**
 
 - `luci-app-vantage` —— Vantage 主题的配套设置面板（仅编译主题本体）
@@ -78,6 +85,7 @@
 | 界面语言 | 简体中文 |
 | 时区 | `CST-8`（China Standard Time，UTC+8） |
 | 网络栈 | IPv4 单栈，不生成任何 IPv6 地址段与 `wan6` 接口 |
+| TCP 拥塞控制 | **BBR**（`kmod-tcp-bbr`，安装后由 `/etc/sysctl.d/12-tcp-bbr.conf` 默认启用） |
 
 **想把默认 IP 改成别的网段**（例如 `192.168.100.1`）：
 
@@ -99,7 +107,10 @@ sed -i 's/192.168.1.1/192.168.100.1/g' package/base-files/files/bin/config_gener
 
 构建流程依次为：检出配置 → 拉取 OpenWrt 源码（`v25.12.6`）→ 载入自定义 feeds → `feeds update -a` → `feeds install -a` → 载入 `.config` 并执行 `diy-part2.sh` → **校验目标设备是否被正确选中** → 下载软件包 → 编译 → 上传产物。
 
-其中 `Validate target config` 一步会强制检查三款设备是否都出现在最终 `.config` 中；若某一款被 `make defconfig` 丢弃，构建会立即失败并在日志中提示，避免产出缺设备的"半成品"。为防这种静默丢弃，该步骤会先把 `.config` 的换行符统一为 LF，执行一次 `make defconfig`，然后检查三款设备的 `DEVICE_` 符号，发现哪个被丢弃就直接补写回 `.config`，再重新 `make defconfig` 解析一次，最后用 grep 硬校验。
+其中 `Validate target config` 一步做两组硬校验：
+
+1. **目标设备**：会强制检查三款设备是否都出现在最终 `.config` 中；若某一款被 `make defconfig` 丢弃，构建会立即失败并在日志中提示，避免产出缺设备的"半成品"。为防这种静默丢弃，该步骤会先把 `.config` 的换行符统一为 LF，执行一次 `make defconfig`，然后检查三款设备的 `DEVICE_` 符号，发现哪个被丢弃就直接补写回 `.config`，再重新 `make defconfig` 解析一次，最后用 grep 硬校验。
+2. **BBR 模块**：检查 `CONFIG_PACKAGE_kmod-tcp-bbr=y` 是否存在，防止 `make defconfig` 静默丢弃该符号导致固件没有 BBR。
 
 > 旧教程里的 `./scripts/config -e` 在 v25.12.2 上不可用：`scripts/config` 已经是目录而不是可执行脚本，调用会报 `Is a directory` / exit 126。
 
@@ -347,6 +358,7 @@ cat /tmp/sysinfo/board_name     # cmcc,rax3000m / qihoo,360t7 / qihoo,360t7-ubi
 | 换默认 IP 网段 | `diy-part2.sh` 第 3 条 `sed` |
 | 换默认主题 | `.config` 里 `CONFIG_PACKAGE_luci-theme-*` + `diy-part2.sh` 第 1 条替换串 |
 | 增加/删除插件 | `.config` 中增删 `CONFIG_PACKAGE_xxx=y` / `not set` |
+| 关闭 BBR | `.config` 中把 `CONFIG_PACKAGE_kmod-tcp-bbr=y` 改为 `not set`，并删除工作流里的 BBR 校验段 |
 | 改源码分支 | 工作流 `env.REPO_BRANCH` |
 | 加代理核心（SS/SSR/Trojan） | `.config` 中打开对应的 `luci-app-passwall2_INCLUDE_*` 开关 |
 | 保留更多旧 Release | 工作流 `keep_latest` |
@@ -359,6 +371,7 @@ cat /tmp/sysinfo/board_name     # cmcc,rax3000m / qihoo,360t7 / qihoo,360t7-ubi
 - 升级建议走 LuCI 的「系统 → 备份与升级」，用 `sysupgrade` 文件，**不要**保留旧配置跨大版本升级（尤其是从带 IPv6 的固件切到本 IPv4 单栈固件）。
 - **CT3003** 已是 OpenWrt U-Boot / FIT 布局，但**不要直接在 LuCI 里 `sysupgrade`**：镜像会写进错误的 UBI 卷，导致"刷完版本一点没变"，原因与正确做法见上文「CT3003 升级（UBI 卷名陷阱）」。本仓库不产出原厂固件首刷用的 `factory.bin`。
 - 首次进入系统后请立刻到「系统 → 管理权」设置 root 密码，并在 PassWall2 中自行导入节点/订阅。
+- 验证 BBR：执行 `sysctl net.ipv4.tcp_congestion_control`，应返回 `bbr`（固件已内置 `tcp_bbr.ko` 与 `/etc/sysctl.d/12-tcp-bbr.conf`，开机自动加载；2026-12-01 构建已通过产物级验证）。
 
 ---
 
