@@ -105,14 +105,141 @@ sed -i 's/192.168.1.1/192.168.100.1/g' package/base-files/files/bin/config_gener
 2. 点击 **Run workflow**，选择 `main` 分支后确认；
 3. 等待构建完成（首次全量编译耗时较长，通常在 1～3 小时）。
 
-构建流程依次为：检出配置 → 拉取 OpenWrt 源码（`v25.12.6`）→ 载入自定义 feeds → `feeds update -a` → `feeds install -a` → 载入 `.config` 并执行 `diy-part2.sh` → **校验目标设备是否被正确选中** → 下载软件包 → 编译 → 上传产物。
+构建流程依次为：检出配置 → 拉取 OpenWrt 源码（`v25.12.6`）→ 载入自定义 feeds → `feeds update -a` → `feeds install -a` → 载入 `.config` 并执行 `diy-part2.sh`（含给 BL2 打 CPU 超频补丁）→ **校验目标设备是否被正确选中** → 下载软件包 → 编译 → **校验 preloader 里有没有超频标记** → 上传产物。
 
-其中 `Validate target config` 一步做两组硬校验：
+其中 `Validate target config` 一步做几组硬校验：
 
 1. **目标设备**：会强制检查三款设备是否都出现在最终 `.config` 中；若某一款被 `make defconfig` 丢弃，构建会立即失败并在日志中提示，避免产出缺设备的"半成品"。为防这种静默丢弃，该步骤会先把 `.config` 的换行符统一为 LF，执行一次 `make defconfig`，然后检查三款设备的 `DEVICE_` 符号，发现哪个被丢弃就直接补写回 `.config`，再重新 `make defconfig` 解析一次，最后用 grep 硬校验。
 2. **BBR 模块**：检查 `CONFIG_PACKAGE_kmod-tcp-bbr=y` 是否存在，防止 `make defconfig` 静默丢弃该符号导致固件没有 BBR。
+3. **mtd-rw 模块**：检查 `CONFIG_PACKAGE_kmod-mtd-rw=y`，刷超频 BL2 时要靠它解锁只读的 BL2 分区。
 
 > 旧教程里的 `./scripts/config -e` 在 v25.12.2 上不可用：`scripts/config` 已经是目录而不是可执行脚本，调用会报 `Is a directory` / exit 126。
+
+---
+
+## CPU 超频到 1.6 GHz（BL2 / preloader）
+
+### 先说结论
+
+- 能超。本仓库默认把 **1.6 GHz** 做成构建选项（工作流 env `CPU_OC_MHZ: '1600'`），编译完产物里会有超频版 `*preloader.bin`（CT3003 的 BL2 产物是这次新加的）。想再高，把 `CPU_OC_MHZ` 改成 `'1650'` / `'1700'` 即可。
+- 但**超频不在固件里**：`sysupgrade.itb` 刷进去只是换系统，CPU 还是原频率；必须把 `preloader.bin` 单独刷到 **BL2 分区**，重启后才生效。
+- 刷 BL2 是**有砖风险**的操作：刷错 DDR 变体、刷写中途断电都会导致不开机，只能 USB-TTL + `mtk_uartboot` 救砖。没有救砖手段就别刷。
+
+### 为什么必须在 BL2 里改
+
+MT7981 的启动链是 `BL1 (BootROM) → BL2 → BL31 → U-Boot → Linux`。CPU 时钟由 BL2 里的 `mtk_pll_init()` 配置 ARMPLL 决定（ATF 源码 `plat/mediatek/mt7981/drivers/pll/pll.c`），BL2 之后没有任何环节会再改它：
+
+- 主线 OpenWrt 的 MT7981 设备树里**没有 CPU OPP 表，也没有可用的 cpufreq 去改 ARMPLL**（`mt7981b.dtsi` 的 `cpu@0` 节点连调频相关属性都没有），内核不会去动 CPU 频率；
+- 所以改 DTS、改 rootfs、装调频插件都没用——内核手里没有可以调的时钟。
+
+论坛帖（[MT798X CPU超频1.65G](https://www.right.com.cn/forum/thread-8387979-1-1.html)）发的是**改好的 BL2 二进制**，按 DDR3/DDR4、NAND/eMMC 分了好几个包，刷错就砖。本仓库不搬二进制，改成在编译期给 ATF 源码打补丁，超频 BL2 和固件一起产出。
+
+### 频率是怎么算出来的
+
+MT7981 的 ARMPLL 输入 40 MHz 晶振，PCW 是 32 位定点数（7 位整数 + 25 位小数）：
+
+```
+Fout = PCW × 40MHz / 2^25 / postdiv
+PCW  = Fout × postdiv × 2^25 / 40MHz
+```
+
+| 目标频率 | PCW | ARMPLL_CON1 | postdiv | ARMPLL_CON0 |
+| --- | --- | --- | --- | --- |
+| 1300 MHz（原厂） | 65 × 2^25 | `0x82000000` | 2 | `0x114` |
+| 1500 MHz | 75 × 2^25 | `0x4B000000` | 1 | `0x104` |
+| **1600 MHz（默认）** | 80 × 2^25 | **`0x50000000`** | 1 | `0x104` |
+| 1650 MHz | 41.25 × 2^25 | `0x52800000` | 1 | `0x104` |
+| 1700 MHz | 85 × 2^25 | `0x55000000` | 1 | `0x104` |
+
+**1.6 GHz 是整数档**（80 × 20 MHz），PCW 正好落在 `0x50000000`，不依赖小数分频，所以默认选它最保险。1.65 GHz 要落到 82.5 这种半档，得靠那 25 位小数分频（`0x800000` = 0.25），能跑但多一层不确定性；1.7 GHz 又是整数档（85）。表里 1500/1600/1700 与社区常见做法一致，可以互相印证。
+
+### 本仓库改了哪里
+
+| 文件 | 作用 |
+| --- | --- |
+| `.github/workflows/openwrt-builder.yml` | env `CPU_OC_MHZ: '1600'`；编译后多一步 `Verify CPU overclock BL2`，产物里没有超频标记就直接失败 |
+| `diy-part2.sh` 第 7 条 | 调 `tools/apply-cpu-oc.sh` |
+| `tools/apply-cpu-oc.sh` | 按 `CPU_OC_MHZ` 算 PCW，把补丁模板填好放进 ATF 包的 `patches/` |
+| `patches/0099-mt7981-cpu-overclock.patch.in` | 补丁模板（占位符 `@OC_MHZ@` / `@OC_PCW@`） |
+| `dts/ct3003-ubootmod-body.mk` | 给 CT3003 补上 `preloader.bin` 产物（原来只产 `.itb`） |
+
+补丁做三件事：
+
+1. `mtk_pll_init()` 里把 `ARMPLL_CON1` 改成算出来的 PCW，`ARMPLL_CON0` 的分频位 `[6:4]` 从 `001`（÷2）改成 `000`（÷1）；
+2. `_mtk_get_cpu_freq()` 测频失败时也把时钟监视寄存器恢复原值（原代码直接 `return 0`，会把 `BUS_PLL_DIVIDER` 留在测频用的值上）；
+3. 测频时多试一个"超频后的期望值"，串口日志因此能直接打印实测频率，而不是 0 MHz。
+
+### 产物对照：刷哪个文件
+
+| 设备 | 产物 | 说明 |
+| --- | --- | --- |
+| RAX3000M（NAND，DDR3） | `*-cmcc_rax3000m-nand-ddr3-preloader.bin` | 最常见 |
+| RAX3000M（NAND，DDR4） | `*-cmcc_rax3000m-nand-ddr4-preloader.bin` | 与 DDR3 版文件名相似，选错必砖 |
+| RAX3000M（eMMC） | `*-emmc-*preloader.bin` | 构建脚本会删掉，不提供 |
+| 360T7 | `*-qihoo_360t7-preloader.bin` | SPI-NAND + DDR3 1866 |
+| CT3003 | `*-cetron_ct3003-preloader.bin` | 与 360T7 是同一个 ATF 变体（`spim-nand-ddr3-1866`），字节完全相同 |
+
+**怎么确认 RAX3000M 是 DDR3 还是 DDR4**：你当初刷 ubootmod 时刷的那份 preloader 是哪个，这次就还用哪个；不确定就拆机看内存颗粒丝印，或先只刷 `sysupgrade.itb`（不碰 BL2），从串口日志看 U-Boot 的 DDR 初始化信息。
+
+### 刷写（在路由器上，一条命令）
+
+把对应机型的 `preloader.bin` 传到 `/tmp`，然后：
+
+```sh
+sh /tmp/flash-bl2.sh /tmp/preloader.bin
+```
+
+脚本会：校验机型 → 找 `bl2`/`BL2` 分区 → 备份原 BL2 到 `/root/bl2-backup-*.bin` → 加载 `mtd-rw` 解锁只读分区 → `mtd write` + `mtd verify`（校验失败自动写回备份）→ 提示 `reboot`。
+
+手工等价命令（不想用脚本时）：
+
+```sh
+dd if=/dev/mtd0 of=/root/bl2-stock.bin bs=64k          # 备份
+insmod mtd-rw i_want_a_brick=1                          # BL2 分区在 DTS 里是 read-only
+mtd write /tmp/preloader.bin bl2                        # 分区名按 /proc/mtd 实际大小写填
+mtd verify /tmp/preloader.bin bl2
+sync && reboot
+```
+
+### 验证
+
+- **串口（最直接）**：BL2 会打印
+
+  ```
+  MT7981 CPU overclock: 1600 MHz (ARMPLL_CON1=0x50000000)
+  CPU: MT7981 (1600MHz)
+  ```
+
+  第二行是频率计实测值；如果显示 `measure value is unexpected` + `0MHz`，说明测频档位没覆盖到，但超频本身仍然生效（第一行一定有）。
+- **没串口**：对比刷前刷后的 `grep BogoMIPS /proc/cpuinfo`，应高约 23%；或跑一次 `openssl speed -evp aes-128-cbc` 看吞吐变化。
+
+### 回滚 / 关闭超频
+
+- **刷回原 BL2**：脚本把备份放在 `/root/bl2-backup-*.bin`，用同一个脚本刷回去即可：
+
+  ```sh
+  sh /tmp/flash-bl2.sh /root/bl2-backup-xxx.bin --force
+  ```
+
+- **重新编原厂 BL2**：把工作流 env 里的 `CPU_OC_MHZ: '1600'` 改成 `'0'`，重跑构建，产物里的 `preloader.bin` 就是 1.3 GHz 原厂频率（补丁不会打）。
+- `sysupgrade` 不碰 BL2，所以**超频会一直保留**，以后换固件不用重刷。
+
+### 风险与稳定性
+
+- 1.6 GHz 是社区里比较稳的档（WuSiYu 实测 1.3→1.6 GHz 的 CoreMark 从 4400 涨到 5400），但**超频没有原厂保证**，个体差异依然存在；论坛作者也提示 RAX3000M eMMC 版本 CPU 供电偏弱，可能跑不稳。
+- 想再往上，把 `CPU_OC_MHZ` 改成 `'1650'`（PCW `0x52800000`，小数分频）或 `'1700'`（`0x55000000`）自己试：1.7 GHz 有人稳跑，1.76 GHz 无线高负载会崩，1.8 GHz 开不了机。点不亮就退回 1.6 GHz，或试 1.64 GHz（`'1640'`，`0x52000000`）判断是不是这颗 U 上不去。
+- 超频会让 CPU 功耗和温度上升，长期高温会缩短寿命，且机器没保修。
+- 真正危险的是**刷错 BL2 变体**（DDR3/DDR4、NAND/eMMC 选错）和**刷写中途断电**，这两种是直接砖。刷之前先确认自己有 USB-TTL + `mtk_uartboot` 的救砖能力。
+
+### 附：帖子里「一键改无线最大功率」为什么不搬过来
+
+论坛帖还有一半内容是提无线功率：往 `Factory` 分区（或 `/lib/firmware/MT7981_iPAiLNA_EEPROM.bin`）的 `0x445` 偏移写 20 个 `0x2B`，再配合闭源驱动显示到 24–25 dBm。
+
+- 那是给**闭源 MTK 无线驱动**（`mt76` 之外的 `mt_wifi`）的改法，功率显示口径也不同（闭源驱动会扣掉部分损耗，不能和开源驱动直接比）；
+- 本仓库用的是 OpenWrt 主线的开源 `mt76` 驱动，功率上限还受 regdb（国家码）和驱动自身 EEPROM 解析的约束，照抄这 20 个字节不保证生效；
+- `Factory` 是无线校准数据，**写坏不可逆**，写之前必须整块备份。
+
+所以本仓库默认不动无线功率。真要试，先 `dd` 备份 `Factory` 分区，再按帖子里的命令改，改完重启看 `iw phy` 的实际限制。
 
 ---
 
@@ -120,6 +247,7 @@ sed -i 's/192.168.1.1/192.168.100.1/g' package/base-files/files/bin/config_gener
 
 - **固件位置**：`bin/targets/mediatek/filogic/`
 - **文件名**：`*squashfs-sysupgrade.itb`（三款设备统一为 FIT 打包，不再有 `.bin`；RAX3000M 的 eMMC 变体产物会被构建脚本剔除）
+- **BL2 产物**：`*preloader.bin` 是 CPU 超频 `1600 MHz` 的引导块（BL2），**不是固件**，要用 `tools/flash-bl2.sh` 单独刷到 BL2 分区；RAX3000M 必须按内存类型选 `nand-ddr3` / `nand-ddr4`。详见上文「CPU 超频到 1.6 GHz」。
 - **CT3003 不产出 `factory.bin`**：上游 `cetron_ct3003` 定义里的 `factory.bin`（`cetron-header rd30 CT3003` 头）是给**原厂 U-Boot + stock 分区布局**用的，本仓库把该设备整块替换成了 OpenWrt U-Boot / FIT 布局（128 MB `ubi` 卷 `fit`、`root=/dev/fit0`），与 OEM 恢复流程写入的 stock 布局不兼容。把 `.itb` 包上 cetron 头虽然能通过 OEM 的头校验，但刷进去起不来，属危险产物，因此不生成。
 - **Release 命名**：`年.月.日-时分`（例：`2026.11.08-1530`）
 - **Release 保留策略**：只保留最新 **3** 个，更早的 tag 与附件自动删除
@@ -303,6 +431,8 @@ ubirmvol /dev/ubi0 -N kernel     # 约 30 MiB（248 LEBs）
 
 `imagebuilder-fast.yml` 用官方 ImageBuilder 拼镜像：**不编内核、不编软件包**，只做"解包 → 装已编好的二进制包 → 叠加 `files/` 覆盖层 → 打包"，一版几分钟（大头是下载 550 MB 的 imagebuilder 包）。
 
+> 这条路径**不产 BL2**，也就没有 CPU 超频；要超频只能走正式构建（源码编译 ATF）。
+
 | 项目 | 说明 |
 | --- | --- |
 | 入口 | Actions → **ImageBuilder 快速试机** → Run workflow |
@@ -339,7 +469,11 @@ cat /tmp/sysinfo/board_name     # cmcc,rax3000m / qihoo,360t7 / qihoo,360t7-ubi
 │   └── imagebuilder-fast.yml # 快速试机：只组装已有二进制，几分钟一版（CT3003 不适用）
 ├── .config                    # 编译配置：目标设备、插件、主题、版本信息
 ├── diy-part1.sh               # feeds 更新前执行：加 PassWall2 与 Vantage 源
-├── diy-part2.sh               # feeds 安装后执行：改默认主题、时区、IPv4 单栈、CT3003 升级路径
+├── diy-part2.sh               # feeds 安装后执行：改默认主题、时区、IPv4 单栈、CT3003 升级路径、打 CPU 超频补丁
+├── patches/                   # 源码补丁模板（ATF/BL2 的 ARMPLL 超频）
+├── tools/
+│   ├── apply-cpu-oc.sh        # 按 CPU_OC_MHZ 生成并放置 ATF 超频补丁
+│   └── flash-bl2.sh           # 在路由器上刷 BL2（备份/解锁/写入/校验/回滚）
 ├── imagebuilder/files/        # 试机镜像的 files 覆盖层（uci-defaults 脚本）
 └── README.md
 ```
@@ -362,6 +496,8 @@ cat /tmp/sysinfo/board_name     # cmcc,rax3000m / qihoo,360t7 / qihoo,360t7-ubi
 | 改源码分支 | 工作流 `env.REPO_BRANCH` |
 | 加代理核心（SS/SSR/Trojan） | `.config` 中打开对应的 `luci-app-passwall2_INCLUDE_*` 开关 |
 | 保留更多旧 Release | 工作流 `keep_latest` |
+| 改 CPU 超频频率 | 工作流 env `CPU_OC_MHZ`（`'1600'` 更稳，`'0'` = 原厂 1.3 GHz） |
+| 刷超频 BL2 | `tools/flash-bl2.sh /tmp/preloader.bin`，见「CPU 超频到 1.6 GHz」 |
 
 ---
 
@@ -371,6 +507,7 @@ cat /tmp/sysinfo/board_name     # cmcc,rax3000m / qihoo,360t7 / qihoo,360t7-ubi
 - 升级建议走 LuCI 的「系统 → 备份与升级」，用 `sysupgrade` 文件，**不要**保留旧配置跨大版本升级（尤其是从带 IPv6 的固件切到本 IPv4 单栈固件）。
 - **CT3003** 已是 OpenWrt U-Boot / FIT 布局，但**不要直接在 LuCI 里 `sysupgrade`**：镜像会写进错误的 UBI 卷，导致"刷完版本一点没变"，原因与正确做法见上文「CT3003 升级（UBI 卷名陷阱）」。本仓库不产出原厂固件首刷用的 `factory.bin`。
 - 首次进入系统后请立刻到「系统 → 管理权」设置 root 密码，并在 PassWall2 中自行导入节点/订阅。
+- **别把 `preloader.bin` 当固件刷**：它是 BL2（引导块），只能写 BL2 分区，`sysupgrade` 不认；RAX3000M 刷错 DDR3/DDR4 变体会直接不开机。详见「CPU 超频到 1.6 GHz」。
 - 验证 BBR：执行 `sysctl net.ipv4.tcp_congestion_control`，应返回 `bbr`（固件已内置 `tcp_bbr.ko` 与 `/etc/sysctl.d/12-tcp-bbr.conf`，开机自动加载；2026-12-01 构建已通过产物级验证）。
 
 ---

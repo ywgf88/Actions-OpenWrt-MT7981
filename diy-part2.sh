@@ -95,4 +95,11 @@ grep -A1 'cetron,ct3003-ubootmod)' "$UPG" | grep -q 'fit_do_upgrade' || { echo "
 bash -n "$UPG" || { echo "ERROR: platform.sh 语法检查失败"; exit 1; }
 echo "CT3003 升级路径已修正：并入上游 fit_do_upgrade 分支（自动取 fit 卷名并释放 fitblk）"
 
+# 7. CPU 超频（可选）：给 arm-trusted-firmware-mediatek（BL2/preloader）打补丁
+#    MT7981 的 CPU 频率在 BL2 里由 ARMPLL 决定，内核没有 cpufreq 会改它，
+#    所以只能改 BL2；CPU_OC_MHZ 由工作流 env 传入，未设置/为 0 时保持原厂 1.3GHz。
+#    产物是 *preloader.bin，必须单独刷到 BL2 分区（sysupgrade 不会更新它），
+#    风险与刷写步骤见 README「CPU 超频到 1.6 GHz」一节。
+bash "$BASE/tools/apply-cpu-oc.sh" "$PWD"
+
 echo "diy-part2 done."

@@ -1,0 +1,77 @@
+diff --git a/plat/mediatek/mt7981/drivers/pll/pll.c b/plat/mediatek/mt7981/drivers/pll/pll.c
+index 6a064d2..7066bfa 100644
+--- a/plat/mediatek/mt7981/drivers/pll/pll.c
++++ b/plat/mediatek/mt7981/drivers/pll/pll.c
+@@ -18,6 +18,18 @@
+ #define ACLKEN_DIV  			0x10400640
+ #define BUS_PLL_DIVIDER 		0x104007c0
+ 
++/*
++ * CPU overclock, injected by Actions-OpenWrt-MT7981 (tools/apply-cpu-oc.sh).
++ *
++ * ARMPLL output:  Fout = PCW * 40MHz / 2^25 / postdiv
++ *                 PCW  = Fout * postdiv * 2^25 / 40MHz
++ *
++ * Stock 1.3GHz uses PCW 0x82000000 with postdiv 2 (CON0 0x114).
++ * Anything above 1.3GHz runs with postdiv 1 (CON0 0x104) instead.
++ */
++#define MT7981_ARM_OC_MHZ	@OC_MHZ@
++#define MT7981_ARM_OC_PCW	@OC_PCW@
++
+ static unsigned int _mtk_get_cpu_freq(uint32_t valid)
+ {
+ 	unsigned int temp, clk26cali_0, clk_cfg_9, clk_misc_cfg_1;
+@@ -43,7 +55,9 @@ static unsigned int _mtk_get_cpu_freq(uint32_t valid)
+ 	read1 = ((temp & 0xffff0000) >> 16);
+ 	read2 = ((temp & 0x00001000) >> 12);
+ 	if ((read1 < (valid - 2)) || (read1 > (valid + 2)) || (read2 == 0))
+-		return 0;
++		read1 = 0;
++
++	/* Restore the clock monitor registers even when the probe failed. */
+ 	mmio_write_32(0x1001B240, clk_cfg_9);
+ 	mmio_write_32(0x1001B200, clk_misc_cfg_1);
+ 	mmio_write_32(0x1001B320, clk26cali_0);
+@@ -54,17 +68,21 @@ static unsigned int _mtk_get_cpu_freq(uint32_t valid)
+ 
+ unsigned int mtk_get_cpu_freq()
+ {
+-	unsigned int ret1, ret2;
++	unsigned int ret1, ret2, ret3;
+ 
+ 	ret1 =  _mtk_get_cpu_freq(0x28A);
+ 	ret2 =  _mtk_get_cpu_freq(0x1F4);
+-	if ((ret1 == 0) && (ret2 == 0)) {
++	/* the frequency meter returns half of the CPU clock */
++	ret3 =  _mtk_get_cpu_freq(MT7981_ARM_OC_MHZ / 2);
++	if ((ret1 == 0) && (ret2 == 0) && (ret3 == 0)) {
+ 		NOTICE("measure value is unexpected\n");
+ 		return 0;
+ 	} else if (ret1 > 0) {
+ 		return ret1 * 2;
+-	} else {
++	} else if (ret2 > 0) {
+ 		return ret2 * 2;
++	} else {
++		return ret3 * 2;
+ 	}
+ }
+ 
+@@ -94,11 +112,12 @@ void mtk_pll_init(int skip_dcm_setting)
+ 	mmio_clrbits_32(MPLL_PWR_CON0, CON0_ISO_EN);
+ 
+ 	/* Set PLL frequency */
+-	mmio_write_32(ARMPLL_CON1, 0x82000000); /* 1.3G */
+-
+-	//mmio_setbits_32(ARMPLL_CON0, 0x124); /* divider for 650M */
+-
+-	mmio_setbits_32(ARMPLL_CON0, 0x114); /* divider for 1.3G */
++	NOTICE("MT7981 CPU overclock: %d MHz (ARMPLL_CON1=0x%08x)\n",
++	       MT7981_ARM_OC_MHZ, MT7981_ARM_OC_PCW);
++	/* post-divider field [6:4]: 0 -> /1 (stock 1.3GHz uses /2) */
++	mmio_clrbits_32(ARMPLL_CON0, 0x70);
++	mmio_write_32(ARMPLL_CON1, MT7981_ARM_OC_PCW);
++	mmio_setbits_32(ARMPLL_CON0, 0x104);
+ 
+ 	mmio_setbits_32(NET2PLL_CON0, 0x114);
+ 	mmio_setbits_32(MMPLL_CON0, 0x124);

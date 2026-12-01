@@ -21,6 +21,10 @@ env:
   UPLOAD_RELEASE: true
   CLEAN_WORKFLOW_RUNS: 'false'
   TZ: Asia/Shanghai
+  # CPU 超频（MHz）。1600 = 超到 1.6GHz（整数分频，最稳）；想更高可改 1650 / 1700。
+  # 改成 0 或删掉这一行 = 保持原厂 1.3GHz。
+  # 只影响 preloader.bin（BL2），sysupgrade.itb 不受影响；刷写步骤见 README。
+  CPU_OC_MHZ: '1600'
 jobs:
   build:
     runs-on: ubuntu-22.04
@@ -102,6 +106,11 @@ jobs:
         grep -q '^CONFIG_PACKAGE_kmod-tcp-bbr=y' .config \
           || { echo "::error::BBR 模块 kmod-tcp-bbr 未被选中，请检查 .config"; exit 1; }
         echo "✅ BBR 已选中（kmod-tcp-bbr），安装后自动写 /etc/sysctl.d/12-tcp-bbr.conf 并默认启用"
+        echo "==== BL2 刷写工具检查 ===="
+        # BL2 分区在 DTS 里是 read-only，没有 mtd-rw 就写不进去
+        grep -q '^CONFIG_PACKAGE_kmod-mtd-rw=y' .config \
+          || { echo "::error::kmod-mtd-rw 未被选中，刷超频 BL2 时会无法写入只读的 BL2 分区"; exit 1; }
+        echo "✅ kmod-mtd-rw 已选中（解锁 BL2 分区用）"
         echo "版本号：$(grep '^CONFIG_VERSION_NUMBER' .config || true)"
         echo "IPv6 组件 odhcp6c：$(grep -c '^CONFIG_PACKAGE_odhcp6c=y' .config || true)"
     - name: Download package
@@ -148,6 +157,29 @@ jobs:
         ls -lh
         echo "==== sysupgrade 产物 ===="
         ls -1 *sysupgrade*.itb *sysupgrade*.bin 2>/dev/null || true
+    - name: Verify CPU overclock BL2
+      # 超频只作用于 preloader（BL2），这里直接检查产物里有没有超频标记，
+      # 防止「补丁没打上但构建照样成功」，把原厂 1.3GHz 的 BL2 当超频版发出去。
+      if: steps.compile.outputs.status == 'success' && !cancelled()
+      run: |
+        set -e
+        cd openwrt/bin/targets/mediatek/filogic
+        echo "CPU_OC_MHZ=${CPU_OC_MHZ:-<未设置，原厂 1.3GHz>}"
+        found=0
+        for f in *preloader*.bin; do
+          [ -e "$f" ] || continue
+          found=$((found + 1))
+          printf '%-70s %s bytes\n' "$f" "$(stat -c%s "$f")"
+          if [ -n "${CPU_OC_MHZ:-}" ] && [ "${CPU_OC_MHZ}" != "0" ]; then
+            grep -aq "MT7981 CPU overclock" "$f" \
+              || { echo "::error::$f 里没有超频标记，ATF 补丁可能没打上"; exit 1; }
+          fi
+        done
+        if [ -n "${CPU_OC_MHZ:-}" ] && [ "${CPU_OC_MHZ}" != "0" ] && [ "$found" -eq 0 ]; then
+          echo "::error::没有生成任何 preloader.bin，超频 BL2 没有产出，检查 ATF/uboot 构建"
+          exit 1
+        fi
+        echo "✅ preloader 检查通过（$found 个）"
     - name: Upload bin directory
       uses: actions/upload-artifact@main
       if: steps.compile.outputs.status == 'success' && env.UPLOAD_BIN_DIR == 'true'
@@ -179,7 +211,18 @@ jobs:
       if: steps.compile.outputs.status == 'success' && env.UPLOAD_RELEASE == 'true' && !cancelled()
       run: |
         echo "release_tag=$(date +"%Y.%m.%d-%H%M")" >> $GITHUB_OUTPUT
-        touch release.txt
+        {
+          echo "OpenWrt v25.12.6 · MT7981（RAX3000M / 360T7 / CT3003）"
+          echo
+          echo "固件：下载对应机型的 *squashfs-sysupgrade.itb。"
+          if [ "${CPU_OC_MHZ:-0}" = "0" ]; then
+            echo "BL2：*preloader*.bin 为原厂 1.3 GHz 引导块（BL2），不是 sysupgrade 文件。"
+          else
+            echo "BL2：*preloader*.bin 为 CPU 超频 ${CPU_OC_MHZ} MHz 的引导块（BL2），"
+            echo "     不是 sysupgrade 文件，刷写有风险，步骤与回滚见仓库 README「CPU 超频」一节。"
+            echo "     RAX3000M 必须按内存类型选 nand-ddr3 / nand-ddr4，选错会起不来。"
+          fi
+        } > release.txt
         echo "status=success" >> $GITHUB_OUTPUT
     - name: Upload firmware to release
       uses: softprops/action-gh-release@master
