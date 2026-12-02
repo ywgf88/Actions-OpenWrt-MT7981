@@ -54,6 +54,10 @@ jobs:
         zerotier
         wifischedule luci-app-wifischedule luci-i18n-wifischedule-zh-cn
         openssh-sftp-server
+        kmod-mtd-rw
+      # 注：ImageBuilder 只组装 sysupgrade 镜像，不产出 preloader(BL2)，
+      #     超频 BL2 只能用 openwrt-builder 流水线的 *preloader.bin；
+      #     这里带上 kmod-mtd-rw，否则在设备上无法解锁只读的 BL2 分区去刷它。
     steps:
       - name: 检出仓库（取 files/ 覆盖层）
         uses: actions/checkout@v4

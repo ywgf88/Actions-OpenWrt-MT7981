@@ -189,7 +189,9 @@ PCW  = Fout × postdiv × 2^25 / 40MHz
 sh /tmp/flash-bl2.sh /tmp/preloader.bin
 ```
 
-脚本会：校验机型 → 找 `bl2`/`BL2` 分区 → 备份原 BL2 到 `/root/bl2-backup-*.bin` → 加载 `mtd-rw` 解锁只读分区 → `mtd write` + `mtd verify`（校验失败自动写回备份）→ 提示 `reboot`。
+脚本会：校验机型 → 找 `bl2`/`BL2` 分区 → **比对当前 BL2 与待刷镜像的 DDR/介质变体（`nand`|`emmc` + `ddr3`|`ddr4`）** → 备份原 BL2 到 `/root/bl2-backup-*.bin` → 加载 `mtd-rw` 解锁只读分区 → `mtd write` + `mtd verify`（校验失败自动写回备份）→ 提示 `reboot`。
+
+变体信息取自 BL2 自带的版本横幅（如 `(mt7981-spim-nand-ddr4)`）；横幅里没有时退化为看文件名（`*-nand-ddr4-preloader.bin`）。某一侧识别不出来时脚本不会自动放行，会要求手工输入 `yes` 确认——这是刻意的：RAX3000M 的 DDR3/DDR4 BL2 字节数完全一样，刷错就是黑砖。确知自己在干什么时可用 `--force` 跳过。
 
 手工等价命令（不想用脚本时）：
 

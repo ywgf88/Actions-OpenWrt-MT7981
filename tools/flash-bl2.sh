@@ -6,8 +6,9 @@
 #   sh /tmp/flash-bl2.sh /tmp/preloader.bin --dry-run   # 只检查，不写
 #   sh /tmp/flash-bl2.sh /tmp/preloader.bin --force     # 文件里没有超频标记也照刷
 #
-# 做的事：校验机型 → 定位 BL2 分区 → 备份原 BL2 到 /root → 加载 mtd-rw 解锁 →
-#         mtd write → mtd verify（失败自动写回备份）→ 提示重启。
+# 做的事：校验机型 → 定位 BL2 分区 → **校验 DDR/介质变体（ddr3/ddr4、nand/emmc）** →
+#         备份原 BL2 到 /root → 加载 mtd-rw 解锁 → mtd write →
+#         mtd verify（失败自动写回备份）→ 提示重启。
 #
 # 注意：
 #   * BL2 刷坏 = 不开机，只能用 mtk_uartboot + USB-TTL 救砖，刷之前先确认自己有救砖手段；
@@ -67,6 +68,49 @@ info "待刷镜像: $IMG（$IMG_SIZE 字节）"
 [ "$IMG_SIZE" -gt 65536 ] || die "镜像太小（$IMG_SIZE 字节），不像 preloader.bin"
 [ "$IMG_SIZE" -le "$PART_SIZE" ] || die "镜像比 BL2 分区还大，肯定不是这个机型的 BL2"
 
+# ---- DDR / 介质类型校验 ---------------------------------------------------
+# RAX3000M 一次构建会产出 nand-ddr3 / nand-ddr4 / emmc-ddr3 / emmc-ddr4 四个 preloader，
+# 它们大小、超频标记都一样，光看文件本身分不出来，dmesg 也看不到 DDR 型号。
+# 但 BL2 里的 ATF 版本横幅带变体名，例如
+#   OpenWrt v25.12.6~xxxx-1 (mt7981-spim-nand-ddr4)
+# 所以直接从「当前 BL2 分区」和「待刷镜像」里各抠一次变体名做比对，
+# 不一致就停手 —— 这是选错 DDR 变体必砖的唯一可靠拦点。
+dram_key() {
+	tok="$(strings "$1" 2>/dev/null | grep -oe 'emmc[-a-z0-9]*ddr[34]' | head -1)"
+	[ -n "$tok" ] || tok="$(strings "$1" 2>/dev/null | grep -oe 'spim[-a-z0-9]*ddr[34]' | head -1)"
+	ddr="$(echo "$tok" | grep -oe 'ddr[34]')"
+	case "$tok" in
+		emmc*) media=emmc ;;
+		spim*) media=nand ;;
+		*)     media="" ;;
+	esac
+	if [ -n "$ddr" ]; then
+		echo "${media}-${ddr}"
+	fi
+}
+
+CUR_KEY="$(dram_key "$MTD")"
+IMG_KEY="$(dram_key "$IMG")"
+# 有些构建（含官方 25.x 的部分变体）横幅里不带变体名，退回用文件名判断：
+#   ...-nand-ddr4-preloader.bin / ...-emmc-ddr3-preloader.bin
+[ -n "$IMG_KEY" ] || IMG_KEY="$(echo "$IMG" | grep -oe '[a-z]*-ddr[34]' | head -1)"
+info "当前 BL2 的 DDR/介质: ${CUR_KEY:-未识别}"
+info "待刷镜像的 DDR/介质: ${IMG_KEY:-未识别}"
+
+if [ -n "$CUR_KEY" ] && [ -n "$IMG_KEY" ]; then
+	[ "$CUR_KEY" = "$IMG_KEY" ] || die "DDR/介质类型不匹配（设备 $CUR_KEY，镜像 $IMG_KEY）—— 刷入必砖，已中止。请换同型号的 preloader"
+	info "DDR/介质类型一致（$CUR_KEY）"
+else
+	echo "WARNING: 有一侧读不出 DDR/介质标记，无法自动比对（stock 引导块可能没有该横幅）。"
+	if [ "$FORCE" = "1" ]; then
+		info "--force：跳过 DDR 校验"
+	else
+		printf "确认这个 preloader 和本机 DDR 型号一致？输入 yes 继续: "
+		read -r ans || ans=""
+		[ "$ans" = "yes" ] || die "已取消"
+	fi
+fi
+
 # ---- 超频标记检查 --------------------------------------------------------
 if grep -aq "MT7981 CPU overclock" "$IMG"; then
 	info "镜像里带 MT7981 超频标记"
@@ -75,7 +119,7 @@ elif [ "$FORCE" = "1" ]; then
 else
 	echo "WARNING: 这个文件里没有 'MT7981 CPU overclock' 标记，可能是原厂 1.3GHz 的 BL2。"
 	printf "仍然继续？输入 yes 确认: "
-	read -r ans
+	read -r ans || ans=""
 	[ "$ans" = "yes" ] || die "已取消"
 fi
 

@@ -180,6 +180,18 @@ jobs:
           exit 1
         fi
         echo "✅ preloader 检查通过（$found 个）"
+        # 三个机型各自的 BL2 都必须在本构建里产出：CT3003 用的是 360T7 那条 ATF 变体
+        # （spim-nand-ddr3-1866），少建 360T7 就会缺 CT3003 的 preloader，README 里却还发着它。
+        missing=""
+        for pat in '*nand-ddr3-*preloader.bin' '*nand-ddr4-*preloader.bin' \
+                   '*qihoo_360t7-*preloader.bin' '*cetron_ct3003-*preloader.bin'; do
+          ls $pat >/dev/null 2>&1 || missing="$missing $pat"
+        done
+        if [ -n "$missing" ]; then
+          echo "::error::以下 BL2 产物缺失：${missing}（CT3003 依赖同一构建里的 360T7 ATF 变体）"
+          exit 1
+        fi
+        echo "✅ 三机型 BL2 产物齐全（RAX nand-ddr3/ddr4 + 360T7 + CT3003）"
     - name: Upload bin directory
       uses: actions/upload-artifact@main
       if: steps.compile.outputs.status == 'success' && env.UPLOAD_BIN_DIR == 'true'
@@ -210,7 +222,7 @@ jobs:
       id: tag
       if: steps.compile.outputs.status == 'success' && env.UPLOAD_RELEASE == 'true' && !cancelled()
       run: |
-        echo "release_tag=$(date +"%Y.%m.%d-%H%M")" >> $GITHUB_OUTPUT
+        echo "release_tag=$(date +"%Y.%m.%d-%H%M")-r${{ github.run_number }}" >> $GITHUB_OUTPUT
         {
           echo "OpenWrt v25.12.6 · MT7981（RAX3000M / 360T7 / CT3003）"
           echo
