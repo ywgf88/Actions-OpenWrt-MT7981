@@ -26,27 +26,37 @@ BASE="$(cd "$(dirname "$0")" && pwd)"
 DTS_DIR=target/linux/mediatek/dts
 MK=target/linux/mediatek/image/filogic.mk
 
-# 覆盖上游 cetron dts 前先留快照，并在日志里打出差异：
-# 上游若改了这份 dtsi（led/nvmem/ECC 等），会被我们这份静默盖掉，至少要看得见。
+# 这两个 dts 是仓库自带的（上游只有 stock 的 mt7981b-cetron-ct3003.dts，没有同名 .dtsi），
+# 属于新增文件而不是覆盖上游，所以不依赖上游是否存在；但若上游哪天也提供了同名 dtsi，
+# 下面会留快照并把差异打进日志，避免"上游改了被静默盖掉"。
 CT_DTSI="$DTS_DIR/mt7981b-cetron-ct3003.dtsi"
-[ -f "$CT_DTSI" ] || { echo "ERROR: 上游缺少 $CT_DTSI，DTS 布局可能已变，中止" >&2; exit 1; }
-cp "$CT_DTSI" /tmp/upstream-mt7981b-cetron-ct3003.dtsi
+CT_MOD="$DTS_DIR/mt7981b-cetron-ct3003-ubootmod.dts"
 
-cp "$BASE/dts/mt7981b-cetron-ct3003.dtsi" "$DTS_DIR/"
-cp "$BASE/dts/mt7981b-cetron-ct3003-ubootmod.dts" "$DTS_DIR/"
+for f in "$BASE/dts/mt7981b-cetron-ct3003.dtsi" "$BASE/dts/mt7981b-cetron-ct3003-ubootmod.dts"; do
+  [ -f "$f" ] || { echo "ERROR: 仓库缺少 $f，中止" >&2; exit 1; }
+done
 
-if ! diff -q /tmp/upstream-mt7981b-cetron-ct3003.dtsi "$CT_DTSI" >/dev/null 2>&1; then
-  echo "NOTICE: 上游 $CT_DTSI 与仓库内版本有差异（已被覆盖），diff 如下："
-  diff -u /tmp/upstream-mt7981b-cetron-ct3003.dtsi "$CT_DTSI" | head -80 || true
+UPSTREAM_SNAP=""
+if [ -f "$CT_DTSI" ]; then
+  cp "$CT_DTSI" /tmp/upstream-ct3003.dtsi
+  UPSTREAM_SNAP=/tmp/upstream-ct3003.dtsi
 fi
 
-# 覆盖后仍须具备依赖的分区结构；BL2 刷写脚本靠它定位只读的 BL2 分区
+cp "$BASE/dts/mt7981b-cetron-ct3003.dtsi" "$CT_DTSI"
+cp "$BASE/dts/mt7981b-cetron-ct3003-ubootmod.dts" "$CT_MOD"
+
+if [ -n "$UPSTREAM_SNAP" ] && ! diff -q "$UPSTREAM_SNAP" "$CT_DTSI" >/dev/null 2>&1; then
+  echo "NOTICE: 上游已有同名 $CT_DTSI，已被仓库版本覆盖，diff 如下："
+  diff -u "$UPSTREAM_SNAP" "$CT_DTSI" | head -80 || true
+fi
+
+# 落盘后必须仍具备依赖的分区结构；BL2 刷写脚本靠它定位只读的 BL2 分区
 for pat in 'label = "BL2"' 'label = "art"' 'label = "Factory"' 'label = "FIP"'; do
-  grep -q "$pat" "$CT_DTSI" || { echo "ERROR: 覆盖后的 dtsi 缺少 $pat，BL2 分区结构不对" >&2; exit 1; }
+  grep -q "$pat" "$CT_DTSI" || { echo "ERROR: dtsi 缺少 $pat，BL2 分区结构不对" >&2; exit 1; }
 done
-grep -q 'label = "ubi"' "$DTS_DIR/mt7981b-cetron-ct3003-ubootmod.dts" \
+grep -q 'label = "ubi"' "$CT_MOD" \
   || { echo "ERROR: ubootmod dts 缺少 ubi 分区" >&2; exit 1; }
-grep -q 'rootdisk = <&ubi_rootdisk>' "$DTS_DIR/mt7981b-cetron-ct3003-ubootmod.dts" \
+grep -q 'rootdisk = <&ubi_rootdisk>' "$CT_MOD" \
   || { echo "ERROR: ubootmod dts 缺少 chosen/rootdisk 指向" >&2; exit 1; }
 echo "CT3003 DTS 结构校验通过（BL2/art/Factory/FIP + ubootmod ubi/fit）"
 
