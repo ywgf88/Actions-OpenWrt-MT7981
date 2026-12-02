@@ -75,9 +75,18 @@ info "待刷镜像: $IMG（$IMG_SIZE 字节）"
 #   OpenWrt v25.12.6~xxxx-1 (mt7981-spim-nand-ddr4)
 # 所以直接从「当前 BL2 分区」和「待刷镜像」里各抠一次变体名做比对，
 # 不一致就停手 —— 这是选错 DDR 变体必砖的唯一可靠拦点。
+# 抽出二进制里的可打印片段。OpenWrt 上不一定装了 strings（binutils 的），用 tr 兜底
+dram_text() {
+	if command -v strings >/dev/null 2>&1; then
+		strings "$1" 2>/dev/null
+	else
+		tr -c '[:print:]' '\n' < "$1" 2>/dev/null
+	fi
+}
+
 dram_key() {
-	tok="$(strings "$1" 2>/dev/null | grep -oe 'emmc[-a-z0-9]*ddr[34]' | head -1)"
-	[ -n "$tok" ] || tok="$(strings "$1" 2>/dev/null | grep -oe 'spim[-a-z0-9]*ddr[34]' | head -1)"
+	tok="$(dram_text "$1" | grep -oe 'emmc[-a-z0-9]*ddr[34]' | head -1)"
+	[ -n "$tok" ] || tok="$(dram_text "$1" | grep -oe 'spim[-a-z0-9]*ddr[34]' | head -1)"
 	ddr="$(echo "$tok" | grep -oe 'ddr[34]')"
 	case "$tok" in
 		emmc*) media=emmc ;;
