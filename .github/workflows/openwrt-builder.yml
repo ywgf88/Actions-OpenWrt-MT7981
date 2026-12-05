@@ -1,7 +1,7 @@
 #
 # Build OpenWrt (official source, v25.12.6) for CMCC RAX3000M / Qihoo 360T7 / Cetron CT3003 (U-Boot layout)
 # Target: mediatek/filogic (MT7981B)
-# Features: IPv4-only / Vantage theme / PassWall2 / SQM / DDNS / WOL / nlbwmon / UPnP / WireGuard
+# Features: IPv4-only / Vantage theme / honk / SQM / DDNS / WOL / nlbwmon / UPnP / WireGuard
 #
 name: OpenWrt Builder
 on:
@@ -18,7 +18,7 @@ env:
   DIY_P2_SH: diy-part2.sh
   UPLOAD_BIN_DIR: false
   UPLOAD_FIRMWARE: true
-  UPLOAD_RELEASE: true
+  UPLOAD_RELEASE: false
   CLEAN_WORKFLOW_RUNS: 'false'
   TZ: Asia/Shanghai
   # CPU 超频（MHz）。1600 = 超到 1.6GHz（整数分频，最稳）；想更高可改 1650 / 1700。
@@ -89,8 +89,13 @@ jobs:
           grep -qE "^CONFIG_TARGET_(DEVICE_)?mediatek_filogic_DEVICE_${dev}=y" .config \
             || { echo "❌ 未选中设备 ${dev}"; exit 1; }
         done
-        grep -q '^CONFIG_PACKAGE_luci-app-passwall2=y' .config || echo "::warning::PassWall2 未选中，请检查 feeds 与 .config"
         grep -q '^CONFIG_PACKAGE_luci-theme-vantage=y' .config || echo "::warning::Vantage 主题未选中，请检查 diy-part1.sh"
+        echo "==== honk / BTF 硬校验 ===="
+        for sym in CONFIG_PACKAGE_honk CONFIG_PACKAGE_luci-app-honk CONFIG_PACKAGE_vmlinux-btf-builtin CONFIG_KERNEL_DEBUG_INFO_BTF; do
+          grep -q "^${sym}=y" .config \
+            || { echo "::error::${sym} 未被解析，honk 无法工作；检查 daeuniverse feed 与 .config"; exit 1; }
+        done
+        echo "✅ honk / LuCI / vmlinux-btf-builtin / 内核 BTF 均已选中"
         echo "==== 家庭场景插件检查 ===="
         # 包名写错时 make defconfig 会静默丢弃该符号且不报错，这里硬拦，避免编出缺插件的固件
         missing=""
