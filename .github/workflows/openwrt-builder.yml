@@ -1,7 +1,7 @@
 #
 # Build OpenWrt (official source, v25.12.6) for CMCC RAX3000M / Qihoo 360T7 / Cetron CT3003 (U-Boot layout)
 # Target: mediatek/filogic (MT7981B)
-# Features: IPv4-only / Vantage theme / PassWall2 / SQM / DDNS / WOL / nlbwmon / UPnP / WireGuard
+# Features: IPv4-only / Vantage theme / honk(eBPF) / SQM / DDNS / WOL / nlbwmon / UPnP / WireGuard
 #
 name: OpenWrt Builder
 on:
