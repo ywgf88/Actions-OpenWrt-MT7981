@@ -4,7 +4,7 @@
 
 **CMCC RAX3000M**、**Qihoo 360T7** 与 **Cetron CT3003**
 
-固件源码为 OpenWrt 官方仓库，分支 **v25.12.6**；预置 PassWall2 与 Vantage 主题，IPv4 单栈，默认启用 **BBR** 拥塞控制。
+固件源码为 OpenWrt 官方仓库，分支 **v25.12.6**；预置 honk（eBPF 透明代理）与 Vantage 主题，IPv4 单栈，默认启用 **BBR** 拥塞控制。
 
 ---
 
@@ -34,14 +34,15 @@
 - `luci-theme-vantage` —— 默认主题（Vantage，源码取自 `anothaDev/luci-theme-vantage`）
 - 界面语言：简体中文（`CONFIG_LUCI_LANG_zh_Hans=y`）
 
-**代理工具**
+**代理工具（honk）**
 
-- `luci-app-passwall2` —— PassWall2 分流代理
-  - 代理核心：**Xray**（仅此一个核心）
-  - 透明代理方式：**nftables**
-  - 未编译：HAProxy、Shadowsocks-Rust、ShadowsocksR-libev、Simple-Obfs、V2ray-Plugin
-  - 依赖源：`Openwrt-Passwall/openwrt-passwall-packages`（`main` 分支）
-  - 插件源：`Openwrt-Passwall/openwrt-passwall2`（`main` 分支）
+- `luci-app-honk` —— honk 的 LuCI 管理面板（含 Doona Web UI）
+  - 代理核心：**honk-core**，eBPF 透明代理（内核 TC 转发，不是 nftables TPROXY）
+  - 核心来源：**本仓库自编 aarch64 静态核心**（`honk-core/`，上游 commit `f7415d0`，含 config-validate 补丁），由 `generated-stage.mk` 覆盖 feed 的下载地址与 sha256
+  - 插件源：`kenzok8/openwrt-honk`（`main` 分支）
+  - Geo 数据源：`Openwrt-Passwall/openwrt-passwall-packages`（只用其中的 `v2ray-geoip` / `v2ray-geosite`）
+  - 依赖：内核 BTF + `FUNCTION_TRACER` / `DYNAMIC_FTRACE` / `KPROBES` / `BPF_EVENTS`；`kmod-sched`（提供 `sch_fq`）、`kmod-sched-bpf`、`kmod-veth`、`kmod-nft-queue`
+  - **PassWall2 已整体移除**：feed、LuCI 插件与 xray-core/sing-box 都不再引入
 
 **家庭场景工具**
 
@@ -65,7 +66,7 @@
 
 - `kmod-tcp-bbr` —— **BBR 拥塞控制**（内核模块，无 LuCI 图形界面）。模块安装时自动写入 `/etc/sysctl.d/12-tcp-bbr.conf`（`net.ipv4.tcp_congestion_control=bbr`），开机即默认启用。
   - 与 SQM（cake）互补：SQM 管下行排队与缓冲膨胀，BBR 管 TCP 发送速率探测，两者不冲突（本仓库基于官方 OpenWrt，无 HNAT 硬件卸载，不存在"SQM 与硬件卸载二选一"的问题）。
-  - 对 PassWall2 代理链路（常伴随高延迟与丢包）收益较明显。
+  - 对 honk 代理链路（常伴随高延迟与丢包）收益较明显。
   - 验证：刷机后执行 `sysctl net.ipv4.tcp_congestion_control`，返回 `bbr` 即生效。
 
 **未包含（为控制体积刻意裁掉）**
@@ -75,6 +76,15 @@
 
 ---
 
+## honk 透明代理与自编核心
+
+- 透明转发走 eBPF（`/sys/fs/bpf` 下的 maps 与 TC 程序），不是 nftables TPROXY；面板入口是 LuCI「Honk → 概览」，节点、路由、日志都在这里
+- honk-core 不做源码编译，feed 按 `CORE_COMMIT` 下载预编译包。本仓库用自己交叉编译的 aarch64 核心覆盖下载：`honk-core/honk-core-f7415d0ac505e330cf22bda562719d396e6b9a26-aarch64.tar.gz`（12 MB，sha256 `9798887f…09169`）
+- 覆盖点在 `diy-part2.sh` 末尾：写 `feeds/honk/honk/generated-stage.mk`，只改 `HONK_SOURCE_URL` / `HONK_ASSET_AARCH64` / `HONK_HASH_AARCH64`，不动上游包
+- 三机型（CT3003 / 360T7 / RAX3000M）都是 aarch64，共用同一份核心
+- 构建口径（rust 版本、musl 交叉工具链、bindgen 坑）、刷机备份完整清单、`sysupgrade -F -n`、管理面端口收敛，见 [docs/honk接入与自编核心.md](docs/honk接入与自编核心.md)
+
+---
 ## 默认配置
 
 | 项目 | 默认值 |
@@ -470,20 +480,22 @@ cat /tmp/sysinfo/board_name     # cmcc,rax3000m / qihoo,360t7 / qihoo,360t7-ubi
 │   ├── openwrt-builder.yml   # 正式构建：源码编译 + 发布 Release
 │   └── imagebuilder-fast.yml # 快速试机：只组装已有二进制，几分钟一版（CT3003 不适用）
 ├── .config                    # 编译配置：目标设备、插件、主题、版本信息
-├── diy-part1.sh               # feeds 更新前执行：加 PassWall2 与 Vantage 源
-├── diy-part2.sh               # feeds 安装后执行：改默认主题、时区、IPv4 单栈、CT3003 升级路径、打 CPU 超频补丁
+├── diy-part1.sh               # feeds 更新前执行：加 honk 与 Vantage 源（保留 Geo 数据源）
+├── diy-part2.sh               # feeds 安装后执行：改主题/时区/IPv4、CT3003 升级路径、CPU 超频、接入自编 honk-core
 ├── patches/                   # 源码补丁模板（ATF/BL2 的 ARMPLL 超频）
 ├── tools/
 │   ├── apply-cpu-oc.sh        # 按 CPU_OC_MHZ 生成并放置 ATF 超频补丁
 │   └── flash-bl2.sh           # 在路由器上刷 BL2（备份/解锁/写入/校验/回滚）
+├── honk-core/                 # 自编 honk-core aarch64 分发包（diy-part2 引用）
+├── docs/                      # 专项记录（honk 接入、刷机、端口收敛）
 ├── imagebuilder/files/        # 试机镜像的 files 覆盖层（uci-defaults 脚本）
 └── README.md
 ```
 
 两个 diy 脚本的分工很关键：
 
-- **diy-part1.sh**（`feeds update/install` 之前）：向 `feeds.conf.default` 追加 PassWall2 的两个源，并把 Vantage 主题源码直接 `clone` 进 `package/`。因为官方 feed 里既没有 `xray-core` 这类依赖，也没有 Vantage 主题。
-- **diy-part2.sh**（`feeds install` 之后）：把 LuCI 集合包里的 `luci-theme-bootstrap` 依赖替换成 `luci-theme-vantage`；把默认时区从 `GMT0` 改成 `CST-8`；通过屏蔽 `/proc/sys/net/ipv6` 判断让 `config_generate` 完全不生成 IPv6 配置；把 CT3003 换成 ubootmod/FIT 设备定义；改写 `platform.sh` 修正 CT3003 的升级路径（详见「CT3003 升级」一节）。
+- **diy-part1.sh**（`feeds update/install` 之前）：向 `feeds.conf.default` 追加 `honk` 源（`kenzok8/openwrt-honk`）；PassWall2 已移除，只保留 `passwall_packages` 提供 `v2ray-geoip`/`v2ray-geosite`；同时把 Vantage 主题源码直接 `clone` 进 `package/`。
+- **diy-part2.sh**（`feeds install` 之后）：把 LuCI 集合包里的 `luci-theme-bootstrap` 依赖替换成 `luci-theme-vantage`；把默认时区从 `GMT0` 改成 `CST-8`；通过屏蔽 `/proc/sys/net/ipv6` 判断让 `config_generate` 完全不生成 IPv6 配置；把 CT3003 换成 ubootmod/FIT 设备定义；改写 `platform.sh` 修正 CT3003 的升级路径（详见「CT3003 升级」一节）；末尾校验 honk 内核符号并写入 `generated-stage.mk`，让 honk 使用仓库自编核心。
 
 ---
 
@@ -496,7 +508,7 @@ cat /tmp/sysinfo/board_name     # cmcc,rax3000m / qihoo,360t7 / qihoo,360t7-ubi
 | 增加/删除插件 | `.config` 中增删 `CONFIG_PACKAGE_xxx=y` / `not set` |
 | 关闭 BBR | `.config` 中把 `CONFIG_PACKAGE_kmod-tcp-bbr=y` 改为 `not set`，并删除工作流里的 BBR 校验段 |
 | 改源码分支 | 工作流 `env.REPO_BRANCH` |
-| 加代理核心（SS/SSR/Trojan） | `.config` 中打开对应的 `luci-app-passwall2_INCLUDE_*` 开关 |
+| 换代理节点 / 分流 | 节点在 `/etc/honk/nodes.dae`，分流在 `/etc/honk/config.dae`，改完 `/etc/init.d/honk restart`；也可在 LuCI → Honk 里改 |
 | 保留更多旧 Release | 工作流 `keep_latest` |
 | 改 CPU 超频频率 | 工作流 env `CPU_OC_MHZ`（`'1600'` 更稳，`'0'` = 原厂 1.3 GHz） |
 | 刷超频 BL2 | `tools/flash-bl2.sh /tmp/preloader.bin`，见「CPU 超频到 1.6 GHz」 |
@@ -508,7 +520,7 @@ cat /tmp/sysinfo/board_name     # cmcc,rax3000m / qihoo,360t7 / qihoo,360t7-ubi
 - 本仓库只负责**编译**固件，不提供刷机包适配与救砖服务，刷机有风险。
 - 升级建议走 LuCI 的「系统 → 备份与升级」，用 `sysupgrade` 文件，**不要**保留旧配置跨大版本升级（尤其是从带 IPv6 的固件切到本 IPv4 单栈固件）。
 - **CT3003** 已是 OpenWrt U-Boot / FIT 布局，但**不要直接在 LuCI 里 `sysupgrade`**：镜像会写进错误的 UBI 卷，导致"刷完版本一点没变"，原因与正确做法见上文「CT3003 升级（UBI 卷名陷阱）」。本仓库不产出原厂固件首刷用的 `factory.bin`。
-- 首次进入系统后请立刻到「系统 → 管理权」设置 root 密码，并在 PassWall2 中自行导入节点/订阅。
+- 首次进入系统后请立刻到「系统 → 管理权」设置 root 密码，并在 LuCI → Honk 里导入节点/订阅（或直接改 /etc/honk/nodes.dae）。
 - **别把 `preloader.bin` 当固件刷**：它是 BL2（引导块），只能写 BL2 分区，`sysupgrade` 不认；RAX3000M 刷错 DDR3/DDR4 变体会直接不开机。详见「CPU 超频到 1.6 GHz」。
 - 验证 BBR：执行 `sysctl net.ipv4.tcp_congestion_control`，应返回 `bbr`（固件已内置 `tcp_bbr.ko` 与 `/etc/sysctl.d/12-tcp-bbr.conf`，开机自动加载；2026-12-01 构建已通过产物级验证）。
 
@@ -517,6 +529,7 @@ cat /tmp/sysinfo/board_name     # cmcc,rax3000m / qihoo,360t7 / qihoo,360t7-ubi
 ## 参考来源
 
 - OpenWrt 官方源码：<https://github.com/openwrt/openwrt>
-- PassWall2 插件：<https://github.com/Openwrt-Passwall/openwrt-passwall2>
-- PassWall2 依赖：<https://github.com/Openwrt-Passwall/openwrt-passwall-packages>
+- honk 插件源：<https://github.com/kenzok8/openwrt-honk>
+- honk 上游核心：<https://github.com/daeuniverse/honk>
+- Geo 数据源：<https://github.com/Openwrt-Passwall/openwrt-passwall-packages>
 - Vantage 主题：<https://github.com/anothaDev/luci-theme-vantage>
