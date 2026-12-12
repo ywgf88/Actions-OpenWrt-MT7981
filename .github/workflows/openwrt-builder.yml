@@ -1,7 +1,7 @@
 #
 # Build OpenWrt (official source, v25.12.6) for CMCC RAX3000M / Qihoo 360T7 / Cetron CT3003 (U-Boot layout)
 # Target: mediatek/filogic (MT7981B)
-# Features: IPv4-only / Vantage theme / honk(eBPF) / SQM / DDNS / WOL / nlbwmon / UPnP / WireGuard
+# Features: IPv4-only / Vantage theme / Nikki(Mihomo) / SQM / DDNS / WOL / nlbwmon / UPnP / WireGuard
 #
 name: OpenWrt Builder
 on:
@@ -89,7 +89,11 @@ jobs:
           grep -qE "^CONFIG_TARGET_(DEVICE_)?mediatek_filogic_DEVICE_${dev}=y" .config \
             || { echo "❌ 未选中设备 ${dev}"; exit 1; }
         done
-        grep -q '^CONFIG_PACKAGE_luci-app-passwall2=y' .config || echo "::warning::PassWall2 未选中，请检查 feeds 与 .config"
+        for p in luci-app-nikki mihomo-meta nikki; do
+          grep -q "^CONFIG_PACKAGE_${p}=y" .config \
+            || { echo "::error::${p} 未被解析，检查 nikki feed 与 .config"; exit 1; }
+        done
+        echo "✅ Nikki（mihomo-meta + nikki + luci-app-nikki）已选中"
         grep -q '^CONFIG_PACKAGE_luci-theme-vantage=y' .config || echo "::warning::Vantage 主题未选中，请检查 diy-part1.sh"
         echo "==== 家庭场景插件检查 ===="
         # 包名写错时 make defconfig 会静默丢弃该符号且不报错，这里硬拦，避免编出缺插件的固件
