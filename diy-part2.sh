@@ -133,17 +133,16 @@ echo "CT3003 升级路径已修正：并入上游 fit_do_upgrade 分支（自动
 #    风险与刷写步骤见 README「CPU 超频到 1.6 GHz」一节。
 bash "$BASE/tools/apply-cpu-oc.sh" "$PWD"
 
-# 8. Nikki：关键符号校验
-#    Nikki = Mihomo 内核 + LuCI，走 nftables TPROXY/TUN，只需要 firewall4 + nftables；
-#    不像 honk 要 BTF/ftrace/kprobes，也没有预编译核心要覆盖（mihomo 由 mihomo-meta 从源码编）。
-#    这里只做硬校验：包名写错时 make defconfig 会静默丢弃该符号，编出来就是没有代理的固件。
-for opt in CONFIG_PACKAGE_nikki CONFIG_PACKAGE_luci-app-nikki CONFIG_PACKAGE_mihomo-meta CONFIG_PACKAGE_kmod-nft-tproxy; do
-  grep -q "^${opt}=y" .config || { echo "ERROR: ${opt} 未进入 .config，检查 nikki feed 是否添加成功" >&2; exit 1; }
+# 8. PassWall2：关键符号校验
+#    PassWall2 走 nftables 透明代理（nft 规则由插件在运行期自己生成），核心只用 sing-box。
+#    这里只确认面板与 sing-box 内核真的进了 .config —— 包名写错时 make defconfig 会静默丢弃符号。
+for opt in CONFIG_PACKAGE_luci-app-passwall2 CONFIG_PACKAGE_sing-box; do
+  grep -q "^${opt}=y" .config || { echo "ERROR: ${opt} 未进入 .config，检查 passwall2 / passwall_packages feed" >&2; exit 1; }
 done
-if grep -q '^CONFIG_PACKAGE_mihomo-alpha=y' .config; then
-  echo "ERROR: mihomo-alpha 与 mihomo-meta 争用虚拟包 mihomo，只能二选一" >&2
+if grep -q '^CONFIG_PACKAGE_xray-core=y' .config; then
+  echo "ERROR: 已声明只用 sing-box 内核，xray-core 不应被选中（+10 MB）" >&2
   exit 1
 fi
-echo "nikki: 选包校验通过（mihomo-meta + nikki + luci-app-nikki）"
+echo "passwall2: 选包校验通过（luci-app-passwall2 + sing-box）"
 
 echo "diy-part2 done."
