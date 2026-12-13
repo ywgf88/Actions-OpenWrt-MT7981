@@ -1,0 +1,135 @@
+#
+# File: .github/workflows/openwrt-release-checker.yml
+# 用途：盯 downloads.openwrt.org 上的最新稳定点版本。
+#     当前版本号不写死在这里——从 openwrt-builder.yml 的 REPO_BRANCH 读，
+#     所以只要改了 REPO_BRANCH，检测基准自动跟上。
+#     发现新版时开一个 Issue（同标题不重复开），不自动改代码、不自动构建。
+#
+
+name: OpenWrt Release Checker
+
+on:
+  workflow_dispatch:
+  schedule:
+    # 每天 06:41（北京时间）跑一次，避开整点高峰
+    - cron: '41 22 * * *'
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@main
+
+      - name: 读取当前跟踪的版本
+        id: current
+        run: |
+          set -euo pipefail
+          ver=$(grep -m1 -E '^[[:space:]]*REPO_BRANCH:' .github/workflows/openwrt-builder.yml \
+                | sed -E 's/.*REPO_BRANCH:[[:space:]]*//; s/[[:space:]]+$//')
+          [ -n "$ver" ] || { echo "::error::没能从 openwrt-builder.yml 读到 REPO_BRANCH"; exit 1; }
+          echo "version=$ver" >> $GITHUB_OUTPUT
+          echo "当前跟踪：$ver"
+
+      - name: 查询官方最新稳定版
+        id: latest
+        run: |
+          set -euo pipefail
+          # 只取形如 25.12.6 的正式版目录，rc/beta 和 snapshot 天然被排除
+          curl -fsSL https://downloads.openwrt.org/releases/ \
+            | grep -oE '[0-9]+\.[0-9]+\.[0-9]+/' \
+            | tr -d '/' | sort -uV > versions.txt || true
+          [ -s versions.txt ] || { echo "::error::下载站没返回任何版本号"; exit 1; }
+          newest=$(tail -1 versions.txt)
+          echo "newest=$newest" >> $GITHUB_OUTPUT
+          echo "官方最新：$newest"
+          echo "--- 候选列表（末 8 个）---"
+          tail -8 versions.txt
+
+      - name: 比较版本
+        id: cmp
+        run: |
+          set -euo pipefail
+          cur="${{ steps.current.outputs.version }}"
+          new="${{ steps.latest.outputs.newest }}"
+          cur_num="${cur#v}"
+          if [ "$cur_num" = "$new" ]; then
+            echo "outdated=false" >> $GITHUB_OUTPUT
+            echo "✅ 已是最新（$cur）"
+          elif [ "$(printf '%s\n%s\n' "$cur_num" "$new" | sort -V | tail -1)" = "$new" ]; then
+            echo "outdated=true" >> $GITHUB_OUTPUT
+            echo "🔔 有新版：$cur → v$new"
+          else
+            # 下载站偶尔还挂着更新的旧支线（如 24.10.x），比当前版本旧则忽略
+            echo "outdated=false" >> $GITHUB_OUTPUT
+            echo "ℹ️ 下载站最新 $new 不比当前 $cur 新，忽略"
+          fi
+
+      - name: 汇总需要同步的位置
+        if: steps.cmp.outputs.outdated == 'true'
+        id: refs
+        run: |
+          set -euo pipefail
+          cur="${{ steps.current.outputs.version }}"
+          cur_num="${cur#v}"
+          {
+            echo "### 代码里出现 \`$cur\` / \`$cur_num\` 的位置"
+            echo
+            echo '```'
+            grep -rn --exclude-dir=.git -E "($cur|$cur_num)" . || echo "（无匹配）"
+            echo '```'
+          } > refs.md
+          cat refs.md
+
+      - name: 已有同类 Issue 则跳过
+        if: steps.cmp.outputs.outdated == 'true'
+        id: dedupe
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          new="${{ steps.latest.outputs.newest }}"
+          hit=$(gh issue list --state open --search "OpenWrt v$new 已发布 in:title" --json number --jq 'length')
+          echo "exists=$hit" >> $GITHUB_OUTPUT
+          echo "同名未关闭 Issue 数量：$hit"
+
+      - name: 开 Issue 提醒升级
+        if: steps.cmp.outputs.outdated == 'true' && steps.dedupe.outputs.exists == '0'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cur="${{ steps.current.outputs.version }}"
+          new="v${{ steps.latest.outputs.newest }}"
+          {
+            echo "官方发布了新的稳定版 **$new**，仓库目前跟踪 \`$cur\`。"
+            echo
+            echo "### 要做的事"
+            echo
+            echo "- [ ] \`.github/workflows/openwrt-builder.yml\` → \`REPO_BRANCH: $new\`"
+            echo "- [ ] \`.github/workflows/imagebuilder-fast.yml\` → \`TARGET_URL\` 与 \`IB_TARBALL\` 里的版本号"
+            echo "- [ ] \`README.md\` 里的版本说明"
+            echo "- [ ] 跑一次构建确认三机型（RAX3000M / 360T7 / CT3003）产物齐全"
+            echo
+            echo "### 版本对比"
+            echo
+            echo '```'
+            echo "当前: $cur"
+            echo "最新: $new"
+            echo '```'
+            echo
+            cat refs.md
+            echo
+            echo "_由 OpenWrt Release Checker 自动创建，升级后请关闭本 Issue。_"
+          } > issue.md
+          gh issue create --title "OpenWrt $new 已发布，等待升级" --body-file issue.md
+
+      - name: 结果汇总
+        run: |
+          echo "当前跟踪 : ${{ steps.current.outputs.version }}"
+          echo "官方最新 : v${{ steps.latest.outputs.newest }}"
+          echo "是否需要升: ${{ steps.cmp.outputs.outdated }}"
