@@ -11,7 +11,8 @@ set -e
 #    与 mihomo-meta（Mihomo 内核，PROVIDES:=mihomo）
 #    Geo 数据由 mihomo-meta 自带的 geox 生成，不再需要 passwall_packages 的 v2ray-geoip/geosite
 #    要求 OpenWrt >= 24.10、内核 >= 5.13、firewall4，本仓库 v25.12.6（内核 6.12 + fw4）满足
-echo 'src-git nikki https://github.com/nikkinikki-org/OpenWrt-nikki.git;main' >>feeds.conf.default
+# 临时：指向上游 PR #928 的分支做实测（feat/subscription-auto-update），验完改回 main
+echo 'src-git nikki https://github.com/ywgf88/OpenWrt-nikki.git;feat/subscription-auto-update' >>feeds.conf.default
 
 # 2. 引入 Vantage 主题（LuCI 官方源没有这个主题，单独拉源码）
 rm -rf /tmp/vantage-src
