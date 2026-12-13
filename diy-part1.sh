@@ -1,17 +1,26 @@
 #!/bin/bash
 #
 # RAX3000M / 360T7 / CT3003 定制版 diy-part1.sh
-# 作用：在更新 feeds 之前，引入 Nikki（Mihomo 内核透明代理）与 Vantage 主题
+# 作用：在更新 feeds 之前，把 feed 切到 ImmortalWrt（取 HomeProxy/sing-box）并引入 Vantage 主题
 # 执行目录：OpenWrt 源码根目录
 #
 set -e
 
-# 1. Nikki：Mihomo 内核的透明代理（nftables TPROXY + TUN），取代此前的 honk（eBPF）
-#    该源提供 nikki（服务/防火墙编排）、luci-app-nikki（LuCI 面板）、luci-i18n-nikki-zh-cn（中文）
-#    与 mihomo-meta（Mihomo 内核，PROVIDES:=mihomo）
-#    Geo 数据由 mihomo-meta 自带的 geox 生成，不再需要 passwall_packages 的 v2ray-geoip/geosite
-#    要求 OpenWrt >= 24.10、内核 >= 5.13、firewall4，本仓库 v25.12.6（内核 6.12 + fw4）满足
-echo 'src-git nikki https://github.com/nikkinikki-org/OpenWrt-nikki.git;main' >>feeds.conf.default
+# 1. HomeProxy：sing-box 内核的透明代理（nftables TPROXY + TUN），取代此前的 Nikki(honK)
+#    luci-app-homeproxy 在 immortalwrt/luci，sing-box 在 immortalwrt/packages，官方 openwrt 源里都没有。
+#    ImmortalWrt 是 OpenWrt 的下游 fork，同名包版本一致，所以直接把 packages / luci 两条 feed
+#    整条换成 immortalwrt 的 openwrt-25.12 分支（对应本仓库的 v25.12.6），避免两个源里同名包重复定义。
+sed -i \
+  -e 's|^src-git packages .*|src-git packages https://github.com/immortalwrt/packages.git;openwrt-25.12|' \
+  -e 's|^src-git luci .*|src-git luci https://github.com/immortalwrt/luci.git;openwrt-25.12|' \
+  feeds.conf.default
+
+#    校验替换结果：feeds.conf.default 的写法随版本变过，替换不到就直接失败，
+#    否则 CI 会静默用回官方源，编出来没有 homeproxy / sing-box。
+grep -q '^src-git luci https://github.com/immortalwrt/luci.git;openwrt-25.12$' feeds.conf.default \
+  || { echo "ERROR: luci feed 未切换到 ImmortalWrt openwrt-25.12" >&2; exit 1; }
+grep -q '^src-git packages https://github.com/immortalwrt/packages.git;openwrt-25.12$' feeds.conf.default \
+  || { echo "ERROR: packages feed 未切换到 ImmortalWrt openwrt-25.12" >&2; exit 1; }
 
 # 2. 引入 Vantage 主题（LuCI 官方源没有这个主题，单独拉源码）
 rm -rf /tmp/vantage-src

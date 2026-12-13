@@ -89,11 +89,14 @@ jobs:
           grep -qE "^CONFIG_TARGET_(DEVICE_)?mediatek_filogic_DEVICE_${dev}=y" .config \
             || { echo "❌ 未选中设备 ${dev}"; exit 1; }
         done
-        for p in luci-app-nikki mihomo-meta nikki; do
+        for p in luci-app-homeproxy sing-box; do
           grep -q "^CONFIG_PACKAGE_${p}=y" .config \
-            || { echo "::error::${p} 未被解析，检查 nikki feed 与 .config"; exit 1; }
+            || { echo "::error::${p} 未被解析，检查 immortalwrt feed 与 .config"; exit 1; }
         done
-        echo "✅ Nikki（mihomo-meta + nikki + luci-app-nikki）已选中"
+        if grep -q '^CONFIG_PACKAGE_sing-box-tiny=y' .config; then
+          echo "::error::sing-box-tiny 与 sing-box 互斥，只能二选一"; exit 1
+        fi
+        echo "✅ HomeProxy（luci-app-homeproxy + sing-box）已选中"
         grep -q '^CONFIG_PACKAGE_luci-theme-vantage=y' .config || echo "::warning::Vantage 主题未选中，请检查 diy-part1.sh"
         echo "==== 家庭场景插件检查 ===="
         # 包名写错时 make defconfig 会静默丢弃该符号且不报错，这里硬拦，避免编出缺插件的固件
