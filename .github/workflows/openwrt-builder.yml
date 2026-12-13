@@ -6,6 +6,9 @@
 name: OpenWrt Builder
 on:
   workflow_dispatch:
+  # 临时：仅 test/nikki-928 分支推送时自动构建（PR #928 实测用），验完随之删除
+  push:
+    branches: [test/nikki-928]
 permissions:
   contents: write
   actions: write
