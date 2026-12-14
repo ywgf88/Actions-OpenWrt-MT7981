@@ -173,13 +173,13 @@ PCW  = Fout × postdiv × 2^25 / 40MHz
 
 | 设备 | 产物 | 说明 |
 | --- | --- | --- |
-| RAX3000M（NAND，DDR3） | `*-cmcc_rax3000m-nand-ddr3-preloader.bin` | 最常见 |
-| RAX3000M（NAND，DDR4） | `*-cmcc_rax3000m-nand-ddr4-preloader.bin` | 与 DDR3 版文件名相似，选错必砖 |
+| RAX3000M（NAND，DDR4） | `*-cmcc_rax3000m-nand-ddr4-preloader.bin` | 本仓库只发这一版，DDR3 产物在打包时已删除 |
+| RAX3000M（NAND，DDR3） | —— | 需求方机器是 DDR4，构建产物里直接剔除，不提供 |
 | RAX3000M（eMMC） | `*-emmc-*preloader.bin` | 构建脚本会删掉，不提供 |
 | 360T7 | `*-qihoo_360t7-preloader.bin` | SPI-NAND + DDR3 1866 |
 | CT3003 | `*-cetron_ct3003-preloader.bin` | 与 360T7 是同一个 ATF 变体（`spim-nand-ddr3-1866`），字节完全相同 |
 
-**怎么确认 RAX3000M 是 DDR3 还是 DDR4**：你当初刷 ubootmod 时刷的那份 preloader 是哪个，这次就还用哪个；不确定就拆机看内存颗粒丝印，或先只刷 `sysupgrade.itb`（不碰 BL2），从串口日志看 U-Boot 的 DDR 初始化信息。
+**关于 DDR3 / DDR4**：本仓库的目标 RAX3000M 是 **DDR4 版**，所以「整理产物」这一步会把所有含 `ddr3` 的引导块（`mt7981-ram-ddr3-bl2.bin`、`*-nand-ddr3-preloader.bin`、`*-nand-ddr3-bl31-uboot.fip`）连同 `sha256sums` 里对应行一起删掉，Release 里不会出现 DDR3 文件，也就不存在选错变体的可能。如果你实际是 DDR3 机器，需要先把 workflow 的这一步去掉再编译。
 
 ### 刷写（在路由器上，一条命令）
 
@@ -249,7 +249,7 @@ sync && reboot
 
 - **固件位置**：`bin/targets/mediatek/filogic/`
 - **文件名**：`*squashfs-sysupgrade.itb`（三款设备统一为 FIT 打包，不再有 `.bin`；RAX3000M 的 eMMC 变体产物会被构建脚本剔除）
-- **BL2 产物**：`*preloader.bin` 是 CPU 超频 `1600 MHz` 的引导块（BL2），**不是固件**，要用 `tools/flash-bl2.sh` 单独刷到 BL2 分区；RAX3000M 必须按内存类型选 `nand-ddr3` / `nand-ddr4`。详见上文「CPU 超频到 1.6 GHz」。
+- **BL2 产物**：`*preloader.bin` 是 CPU 超频 `1600 MHz` 的引导块（BL2），**不是固件**，要用 `tools/flash-bl2.sh` 单独刷到 BL2 分区；RAX3000M 只发布 `nand-ddr4` 版（DDR3 产物已在打包时剔除）。详见上文「CPU 超频到 1.6 GHz」。
 - **CT3003 不产出 `factory.bin`**：上游 `cetron_ct3003` 定义里的 `factory.bin`（`cetron-header rd30 CT3003` 头）是给**原厂 U-Boot + stock 分区布局**用的，本仓库把该设备整块替换成了 OpenWrt U-Boot / FIT 布局（128 MB `ubi` 卷 `fit`、`root=/dev/fit0`），与 OEM 恢复流程写入的 stock 布局不兼容。把 `.itb` 包上 cetron 头虽然能通过 OEM 的头校验，但刷进去起不来，属危险产物，因此不生成。
 - **Release 命名**：`年.月.日-时分`（例：`2026.11.08-1530`）
 - **Release 保留策略**：只保留最新 **3** 个，更早的 tag 与附件自动删除
@@ -509,7 +509,7 @@ cat /tmp/sysinfo/board_name     # cmcc,rax3000m / qihoo,360t7 / qihoo,360t7-ubi
 - 升级建议走 LuCI 的「系统 → 备份与升级」，用 `sysupgrade` 文件，**不要**保留旧配置跨大版本升级（尤其是从带 IPv6 的固件切到本 IPv4 单栈固件）。
 - **CT3003** 已是 OpenWrt U-Boot / FIT 布局，但**不要直接在 LuCI 里 `sysupgrade`**：镜像会写进错误的 UBI 卷，导致"刷完版本一点没变"，原因与正确做法见上文「CT3003 升级（UBI 卷名陷阱）」。本仓库不产出原厂固件首刷用的 `factory.bin`。
 - 首次进入系统后请立刻到「系统 → 管理权」设置 root 密码，并在 PassWall2 中自行导入节点/订阅。
-- **别把 `preloader.bin` 当固件刷**：它是 BL2（引导块），只能写 BL2 分区，`sysupgrade` 不认；RAX3000M 刷错 DDR3/DDR4 变体会直接不开机。详见「CPU 超频到 1.6 GHz」。
+- **别把 `preloader.bin` 当固件刷**：它是 BL2（引导块），只能写 BL2 分区，`sysupgrade` 不认；RAX3000M 只发 DDR4 版（DDR3 产物已剔除），但仍要确认手里的文件是 `*-nand-ddr4-preloader.bin`。详见「CPU 超频到 1.6 GHz」。
 - 验证 BBR：执行 `sysctl net.ipv4.tcp_congestion_control`，应返回 `bbr`（固件已内置 `tcp_bbr.ko` 与 `/etc/sysctl.d/12-tcp-bbr.conf`，开机自动加载；2026-12-01 构建已通过产物级验证）。
 
 ---

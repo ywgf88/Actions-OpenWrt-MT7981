@@ -213,8 +213,12 @@ jobs:
         # 清理：去掉 RAX3000M 的 eMMC 相关文件
         rm -f *emmc*
         rm -f mt7986-* mt7987-* mt7988-*
+        # 清理：RAX3000M 目标机是 DDR4 版，DDR3 的 BL2/UBoot 产物一律不发，避免刷错变砖
+        rm -f *ddr3*
         # 同步清掉 sha256sums 里对应的行
-        [ -f sha256sums ] && sed -i '/emmc/d' sha256sums || true
+        [ -f sha256sums ] && sed -i '/emmc/d;/ddr3/d' sha256sums || true
+        echo "==== 发布产物（DDR3 已剔除）===="
+        ls -lh
         echo "FIRMWARE=$PWD" >> $GITHUB_ENV
         echo "status=success" >> $GITHUB_OUTPUT
     - name: Upload firmware directory
@@ -237,7 +241,7 @@ jobs:
           else
             echo "BL2：*preloader*.bin 为 CPU 超频 ${CPU_OC_MHZ} MHz 的引导块（BL2），"
             echo "     不是 sysupgrade 文件，刷写有风险，步骤与回滚见仓库 README「CPU 超频」一节。"
-            echo "     RAX3000M 必须按内存类型选 nand-ddr3 / nand-ddr4，选错会起不来。"
+            echo "     RAX3000M 仅提供 NAND + DDR4 版 preloader（DDR3 产物已在打包时剔除）。"
           fi
         } > release.txt
         echo "status=success" >> $GITHUB_OUTPUT
