@@ -1,0 +1,212 @@
+name: Custom Build MT7981 Official
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Private run id
+        required: true
+        type: string
+      project:
+        description: Project id
+        required: true
+        type: choice
+        options:
+          - mt7981-official
+      device:
+        description: Device
+        required: true
+        type: choice
+        options:
+          - cmcc_rax3000m
+          - qihoo_360t7
+          - cetron_ct3003
+      preset:
+        description: Preset
+        required: true
+        type: choice
+        options:
+          - mini
+          - home
+          - full
+      features_csv:
+        description: Optional features, comma separated
+        required: false
+        type: string
+        default: ""
+      release_tag_prefix:
+        description: Artifact prefix
+        required: true
+        type: string
+        default: custom
+      config_b64:
+        description: Base64 encoded .config overlay
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: private-custom-build
+  cancel-in-progress: false
+
+env:
+  SOURCE_REPO: https://github.com/openwrt/openwrt
+  SOURCE_BRANCH: v25.12.6
+  BASE_CONFIG: .config
+  DIY_P1_SH: diy-part1.sh
+  DIY_P2_SH: diy-part2.sh
+  CPU_OC_MHZ: "1600"
+  TZ: Asia/Shanghai
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 360
+    steps:
+      - name: Checkout build repo
+        uses: actions/checkout@v4
+
+      - name: Initialize environment
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          sudo rm -rf /etc/apt/sources.list.d/* /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo docker image prune --all --force || true
+          sudo -E apt-get -qq update
+          sudo -E apt-get -qq install ack antlr3 asciidoc autoconf automake autopoint binutils bison build-essential bzip2 ccache cmake cpio curl device-tree-compiler fastjar flex gawk gettext gcc-multilib g++-multilib git gperf haveged help2man intltool libc6-dev-i386 libelf-dev libfuse-dev libglib2.0-dev libgmp3-dev libltdl-dev libmpc-dev libmpfr-dev libncurses5-dev libncursesw5-dev libpython3-dev libreadline-dev libssl-dev libtool lrzsz mkisofs msmtp ninja-build p7zip p7zip-full patch pkgconf python3 python3-pyelftools python3-setuptools qemu-utils rsync scons squashfs-tools subversion swig texinfo uglifyjs upx-ucl unzip vim wget xmlto xxd zlib1g-dev
+          sudo -E apt-get -qq autoremove --purge
+          sudo -E apt-get -qq clean
+          sudo timedatectl set-timezone "$TZ"
+          sudo mkdir -p /workdir
+          sudo chown "$USER:$GROUPS" /workdir
+
+      - name: Clone OpenWrt source
+        working-directory: /workdir
+        run: |
+          git clone --depth 1 --single-branch -b "$SOURCE_BRANCH" "$SOURCE_REPO" openwrt
+          ln -sfn /workdir/openwrt "$GITHUB_WORKSPACE/openwrt"
+
+      - name: Load custom feeds
+        run: |
+          chmod +x "$DIY_P1_SH"
+          cd openwrt
+          "$GITHUB_WORKSPACE/$DIY_P1_SH"
+
+      - name: Update and install feeds
+        run: |
+          cd openwrt
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+      - name: Load repo base config, run DIY, then apply private overlay
+        env:
+          CONFIG_B64: ${{ inputs.config_b64 }}
+          RUN_ID: ${{ inputs.run_id }}
+          OVERLAY: custom-private/${{ inputs.run_id }}.overlay.config
+          BASE: .config
+        run: |
+          set -euo pipefail
+          [ -e files ] && cp -a files openwrt/ || true
+          cp "$GITHUB_WORKSPACE/$BASE_CONFIG" openwrt/.config
+          chmod +x "$DIY_P2_SH"
+          cd openwrt
+          "$GITHUB_WORKSPACE/$DIY_P2_SH"
+          mkdir -p custom-private
+          printf '%s' "$CONFIG_B64" | base64 -d > "$OVERLAY"
+          python3 - <<'PY'
+          import os
+          import re
+
+          base = os.environ['BASE']
+          overlay = os.environ['OVERLAY']
+
+          def key(line):
+              if line.startswith('CONFIG_') and '=' in line:
+                  return line.split('=', 1)[0]
+              m = re.match(r'^# (CONFIG_[A-Za-z0-9_.-]+) is not set$', line)
+              return m.group(1) if m else None
+
+          overlay_lines = []
+          with open(overlay, encoding='utf-8') as f:
+              for raw in f:
+                  line = raw.strip()
+                  if not line:
+                      continue
+                  if line.startswith('#') and key(line) is None:
+                      continue
+                  overlay_lines.append(line)
+
+          overlay_keys = {key(line) for line in overlay_lines if key(line)}
+          kept = []
+          with open(base, encoding='utf-8') as f:
+              for raw in f:
+                  line = raw.rstrip('\n')
+                  k = key(line)
+                  if k and k in overlay_keys:
+                      continue
+                  kept.append(line)
+
+          with open(base, 'w', encoding='utf-8') as f:
+              f.write('\n'.join(kept).rstrip() + '\n')
+              f.write('\n'.join(overlay_lines) + '\n')
+          print(f'private overlay applied: {len(overlay_lines)} lines')
+          PY
+
+      - name: Validate merged config
+        env:
+          DEVICE: ${{ inputs.device }}
+          OVERLAY: /workdir/openwrt/custom-private/${{ inputs.run_id }}.overlay.config
+        run: |
+          set -euo pipefail
+          cd openwrt
+          sed -i 's/\r$//' .config
+          make defconfig
+
+          case "$DEVICE" in
+            cmcc_rax3000m) SYMBOL='CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_cmcc_rax3000m=y' ;;
+            qihoo_360t7) SYMBOL='CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_qihoo_360t7=y' ;;
+            cetron_ct3003) SYMBOL='CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_cetron_ct3003=y' ;;
+            *) echo "::error::unsupported device $DEVICE"; exit 1 ;;
+          esac
+          grep -qF "$SYMBOL" .config || { echo "::error::$SYMBOL missing"; exit 1; }
+
+          grep -q '^CONFIG_PACKAGE_luci-app-passwall2=y' .config || { echo "::error::passwall2 missing"; exit 1; }
+          grep -q '^CONFIG_PACKAGE_sing-box=y' .config || { echo "::error::sing-box missing"; exit 1; }
+
+          grep '^CONFIG_PACKAGE_.*=y$' "$OVERLAY" | while IFS= read -r line; do
+            grep -qF "$line" .config || { echo "::error::enabled package missing: $line"; exit 1; }
+          done
+          grep '^# CONFIG_PACKAGE_.* is not set$' "$OVERLAY" | sed -E 's/^# CONFIG_PACKAGE_(.*) is not set$/\1/' | while IFS= read -r pkg; do
+            grep -qE "^CONFIG_PACKAGE_${pkg}=y$" .config && { echo "::error::package should be disabled: $pkg"; exit 1; }
+          done
+
+      - name: Download packages and compile
+        run: |
+          cd openwrt
+          make download -j8 || true
+          make -j"$(nproc)" || make -j1 V=s
+
+      - name: Collect artifacts
+        env:
+          RUN_ID: ${{ inputs.run_id }}
+        run: |
+          set -euo pipefail
+          cd openwrt/bin/targets/mediatek/filogic
+          mkdir -p "$GITHUB_WORKSPACE/artifacts/$RUN_ID"
+          find . -maxdepth 1 -type f \( \
+            -name '*sysupgrade*.bin' -o -name '*sysupgrade*.itb' -o \
+            -name '*recovery*.bin' -o -name '*recovery*.itb' -o \
+            -name '*preloader*.bin' -o -name '*bl31-uboot*.fip' \
+          \) -exec cp -f {} "$GITHUB_WORKSPACE/artifacts/$RUN_ID/" \;
+          cd "$GITHUB_WORKSPACE/artifacts/$RUN_ID"
+          find . -maxdepth 1 -type f ! -name sha256sums -print0 | sort -z | xargs -0 sha256sum > sha256sums
+
+      - name: Upload private artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.release_tag_prefix }}-${{ inputs.run_id }}
+          path: artifacts/${{ inputs.run_id }}/*
+          retention-days: 7
+          if-no-files-found: error
