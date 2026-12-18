@@ -162,7 +162,8 @@ jobs:
           set -euo pipefail
           cd openwrt
           sed -i 's/\r$//' .config
-          make defconfig
+          # 容忍上游 Kconfig 非致命 recursive dependency 导致的非 0 退出码（.config 仍会正确写出）
+          make defconfig || echo "::warning::make defconfig returned non-zero (upstream Kconfig recursive deps); .config written, continuing validation"
 
           case "$DEVICE" in
             cmcc_rax3000m) SYMBOL='CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_cmcc_rax3000m=y' ;;
@@ -178,8 +179,13 @@ jobs:
           grep '^CONFIG_PACKAGE_.*=y$' "$OVERLAY" | while IFS= read -r line; do
             grep -qF "$line" .config || { echo "::error::enabled package missing: $line"; exit 1; }
           done
+          # 注意：不能用 `grep -qE ... && {...}`，那样在包正常禁用(grep返回1)时循环退出码为1，
+          # 配合 pipefail + set -e 会误判失败；必须用 if 使正常路径返回 0。
           grep '^# CONFIG_PACKAGE_.* is not set$' "$OVERLAY" | sed -E 's/^# CONFIG_PACKAGE_(.*) is not set$/\1/' | while IFS= read -r pkg; do
-            grep -qE "^CONFIG_PACKAGE_${pkg}=y$" .config && { echo "::error::package should be disabled: $pkg"; exit 1; }
+            if grep -qE "^CONFIG_PACKAGE_${pkg}=y$" .config; then
+              echo "::error::package should be disabled: $pkg"
+              exit 1
+            fi
           done
 
       - name: Download packages and compile
