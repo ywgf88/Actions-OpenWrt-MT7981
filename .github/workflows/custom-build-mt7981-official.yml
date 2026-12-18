@@ -176,17 +176,24 @@ jobs:
           grep -q '^CONFIG_PACKAGE_luci-app-passwall2=y' .config || { echo "::error::passwall2 missing"; exit 1; }
           grep -q '^CONFIG_PACKAGE_sing-box=y' .config || { echo "::error::sing-box missing"; exit 1; }
 
-          grep '^CONFIG_PACKAGE_.*=y$' "$OVERLAY" | while IFS= read -r line; do
+          # 校验启用的包都在 .config 中生效。
+          # 用变量 + here-string 而不是 `grep ... | while`：当没有匹配行时 grep 返回 1，
+          # 在 pipefail + set -e 下会把整个步骤误判为失败。
+          ENABLED="$(grep '^CONFIG_PACKAGE_.*=y$' "$OVERLAY" || true)"
+          while IFS= read -r line; do
+            [ -n "$line" ] || continue
             grep -qF "$line" .config || { echo "::error::enabled package missing: $line"; exit 1; }
-          done
-          # 注意：不能用 `grep -qE ... && {...}`，那样在包正常禁用(grep返回1)时循环退出码为1，
-          # 配合 pipefail + set -e 会误判失败；必须用 if 使正常路径返回 0。
-          grep '^# CONFIG_PACKAGE_.* is not set$' "$OVERLAY" | sed -E 's/^# CONFIG_PACKAGE_(.*) is not set$/\1/' | while IFS= read -r pkg; do
+          done <<< "$ENABLED"
+
+          # 校验被禁用的包确实没有启用（overlay 里可能没有任何 "is not set" 行，必须容忍 grep 返回 1）。
+          DISABLED="$(sed -nE 's/^# CONFIG_PACKAGE_(.*) is not set$/\1/p' "$OVERLAY" || true)"
+          while IFS= read -r pkg; do
+            [ -n "$pkg" ] || continue
             if grep -qE "^CONFIG_PACKAGE_${pkg}=y$" .config; then
               echo "::error::package should be disabled: $pkg"
               exit 1
             fi
-          done
+          done <<< "$DISABLED"
 
       - name: Download packages and compile
         run: |
