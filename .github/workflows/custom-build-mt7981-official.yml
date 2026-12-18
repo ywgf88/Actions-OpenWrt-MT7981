@@ -59,6 +59,13 @@ env:
   DIY_P2_SH: diy-part2.sh
   CPU_OC_MHZ: "1600"
   TZ: Asia/Shanghai
+  # 构建缓存：dl 源码包 / toolchain / ccache 均放 /workdir 下，跨 run 复用
+  # 注：OpenWrt rules.mk 会自行 export CCACHE_DIR/CCACHE_BASEDIR/CCACHE_COMPILERCHECK，
+  #     故目录以 .config 里的 CONFIG_CCACHE_DIR 为准，这里只保留 ccache 通用参数
+  CCACHE_DIR: /workdir/ccache
+  CCACHE_NOHASHDIR: "true"
+  CCACHE_SLOPPINESS: time_macros
+  CCACHE_MAXSIZE: 1.5G
 
 jobs:
   build:
@@ -87,6 +94,21 @@ jobs:
         run: |
           git clone --depth 1 --single-branch -b "$SOURCE_BRANCH" "$SOURCE_REPO" openwrt
           ln -sfn /workdir/openwrt "$GITHUB_WORKSPACE/openwrt"
+          mkdir -p /workdir/dl /workdir/ccache
+          ln -sfn /workdir/dl openwrt/dl
+          ln -sfn /workdir/ccache openwrt/.ccache
+
+      - name: Restore build cache (dl / toolchain / ccache)
+        uses: actions/cache@v4
+        with:
+          path: |
+            /workdir/dl
+            /workdir/ccache
+            /workdir/openwrt/staging_dir/host
+            /workdir/openwrt/staging_dir/toolchain-*
+          key: owrt-${{ inputs.project }}-${{ github.run_id }}
+          restore-keys: |
+            owrt-${{ inputs.project }}-
 
       - name: Load custom feeds
         run: |
@@ -162,6 +184,9 @@ jobs:
           set -euo pipefail
           cd openwrt
           sed -i 's/\r$//' .config
+          # 启用 ccache，配合 /workdir/ccache 缓存：第二次起未改动的源码直接命中
+          grep -q '^CONFIG_CCACHE=y$' .config || echo 'CONFIG_CCACHE=y' >> .config
+          grep -q '^CONFIG_CCACHE_DIR=' .config || echo 'CONFIG_CCACHE_DIR="/workdir/ccache"' >> .config
           # 容忍上游 Kconfig 非致命 recursive dependency 导致的非 0 退出码（.config 仍会正确写出）
           make defconfig || echo "::warning::make defconfig returned non-zero (upstream Kconfig recursive deps); .config written, continuing validation"
 
@@ -200,6 +225,10 @@ jobs:
           cd openwrt
           make download -j8 || true
           make -j"$(nproc)" || make -j1 V=s
+
+      - name: Show ccache stats
+        if: always()
+        run: ccache -s || true
 
       - name: Collect artifacts
         env:
