@@ -4,7 +4,7 @@
 
 **CMCC RAX3000M**、**Qihoo 360T7** 与 **Cetron CT3003**
 
-固件源码为 OpenWrt 官方仓库，分支 **v25.12.6**；预置 PassWall2 与 Vantage 主题，IPv4 单栈，默认启用 **BBR** 拥塞控制。
+固件源码为 OpenWrt 官方仓库，分支 **v25.12.7**；预置 PassWall2 与 Vantage 主题，IPv4 单栈，默认启用 **BBR** 拥塞控制。
 
 ---
 
@@ -12,7 +12,7 @@
 
 | 项目 | 内容 |
 | --- | --- |
-| 固件版本 | OpenWrt **v25.12.6**（官方源码 `openwrt/openwrt`，分支 `v25.12.6`） |
+| 固件版本 | OpenWrt **v25.12.7**（官方源码 `openwrt/openwrt`，分支 `v25.12.7`） |
 | 芯片平台 | MediaTek Filogic **MT7981B**（`mediatek/filogic`） |
 | 设备 1 | **CMCC RAX3000M**（中国移动 RAX3000M，目标名 `cmcc_rax3000m`） |
 | 设备 2 | **Qihoo 360T7**（奇虎 360 T7，目标名 `qihoo_360t7`） |
@@ -105,7 +105,7 @@ sed -i 's/192.168.1.1/192.168.100.1/g' package/base-files/files/bin/config_gener
 2. 点击 **Run workflow**，选择 `main` 分支后确认；
 3. 等待构建完成（首次全量编译耗时较长，通常在 1～3 小时）。
 
-构建流程依次为：检出配置 → 拉取 OpenWrt 源码（`v25.12.6`）→ 载入自定义 feeds → `feeds update -a` → `feeds install -a` → 载入 `.config` 并执行 `diy-part2.sh`（含给 BL2 打 CPU 超频补丁）→ **校验目标设备是否被正确选中** → 下载软件包 → 编译 → **校验 preloader 里有没有超频标记** → 上传产物。
+构建流程依次为：检出配置 → 拉取 OpenWrt 源码（`v25.12.7`）→ 载入自定义 feeds → `feeds update -a` → `feeds install -a` → 载入 `.config` 并执行 `diy-part2.sh`（含给 BL2 打 CPU 超频补丁）→ **校验目标设备是否被正确选中** → 下载软件包 → 编译 → **校验 preloader 里有没有超频标记** → 上传产物。
 
 其中 `Validate target config` 一步做几组硬校验：
 
@@ -276,7 +276,7 @@ CT3003 的 DTS（`mt7981b-cetron-ct3003-ubootmod`）把 128 MB 的 `ubi` 分区�
 
 （对照：上游的 `cmcc,rax3000m`、`qihoo,360t7`、`qihoo,360t7-ubi` 走的是 `fit_do_upgrade`，卷名由设备树里的 `chosen/rootdisk` 决定，所以 RAX3000M 与 360T7 从来没有这个毛病。根因与修法见下面「以后升级」一节。）
 
-同时，若 `fit` 卷偏小（首次实测为 214 LEBs = 25.9 MiB，而 v25.12.6 镜像 30.0 MiB），卷容量也塞不下，且**无法在运行系统里扩容**：`fit` 被 ubiblock 映射挂载为 `/rom`、`rootfs_data` 正在作 overlay，对它们执行 `ubirsvol` 一律返回 `error 16 (Resource busy)`；`available LEBs = 0` 也没有空隙可分。
+同时，若 `fit` 卷偏小（首次实测为 214 LEBs = 25.9 MiB，而 v25.12.7 镜像 30.0 MiB），卷容量也塞不下，且**无法在运行系统里扩容**：`fit` 被 ubiblock 映射挂载为 `/rom`、`rootfs_data` 正在作 overlay，对它们执行 `ubirsvol` 一律返回 `error 16 (Resource busy)`；`available LEBs = 0` 也没有空隙可分。
 
 **升级后版本没变时，先定位镜像落在哪个卷里**：
 
@@ -399,7 +399,7 @@ uci commit system
 >
 > 首次刷带补丁的固件时一定会遇到（因为旧固件从不写这个字段）。两种处理方式：
 >
-> - **保留配置**（推荐，布局其实没变）：`sysupgrade --ignore-minor-compat-version /tmp/xxx.itb`。v25.12.6 起的 `sysupgrade` 自带该开关，只跳过次版本检查，大版本不同仍会拦；
+> - **保留配置**（推荐，布局其实没变）：`sysupgrade --ignore-minor-compat-version /tmp/xxx.itb`。v25.12.7 起的 `sysupgrade` 自带该开关，只跳过次版本检查，大版本不同仍会拦；
 > - **干净刷**：`sysupgrade -n /tmp/xxx.itb`。配置会清空，先把备份拉到电脑上 —— `/tmp` 是内存，重启即失：`scp root@192.168.6.1:/tmp/cfg-ct3003.tar.gz .`
 >
 > 记下 `compat_version=1.2` 之后，后续升级直接勾「保留配置」就不会再被拦。
